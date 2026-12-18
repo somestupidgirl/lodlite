@@ -59,6 +59,8 @@ namespace lodlite::lod
 			std::ifstream in("Data\\SKSE\\Plugins\\po3_SeasonsOfSkyrim.ini");
 			std::string section;
 			for (std::string line; std::getline(in, line);) {
+				if (line.starts_with("\xEF\xBB\xBF"))  // UTF-8 byte order mark (the plugin's own ini has one)
+					line.erase(0, 3);
 				if (const auto semi = line.find_first_of(";#"); semi != std::string::npos)
 					line.resize(semi);
 				const std::string_view t = trim(line);
