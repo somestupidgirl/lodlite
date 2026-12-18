@@ -365,11 +365,14 @@ std::vector<uint8_t> writeStaticModel(const std::vector<LodShape>& shapes, const
 		auto texset = std::make_unique<BSShaderTextureSet>(ver);
 		texset->textures[0].get() = s.diffuse;
 		texset->textures[1].get() = s.normal;
+		texset->textures[2].get() = s.glow;
 		const uint32_t texsetId = hdr.AddBlock(std::move(texset));
 		auto shader = std::make_unique<BSLightingShaderProperty>();
 		shader->bslspShaderType = 0;
 		shader->shaderFlags1 = s.flags1;
 		shader->shaderFlags2 = s.flags2 & ~kLodShaderFlags2;
+		shader->softlighting = s.softLighting;
+		shader->rimlightPower = s.rimPower;
 		shader->textureClampMode = 3;
 		shader->textureSetRef.index = texsetId;
 		shape->ShaderPropertyRef()->index = hdr.AddBlock(std::move(shader));
