@@ -194,7 +194,10 @@ std::array<float, 3> chunkCorner(int x, int y) { return {x * kCell, y * kCell, 0
 
 uint32_t chunkSegmentCount(int level) { return level == 4 ? 16 : 1; }
 
-std::string chunkFileName(std::string_view world, int level, int x, int y) { return std::format("{}.{}.{}.{}.bto", world, level, x, y); }
+std::string chunkFileName(std::string_view world, int level, int x, int y, std::string_view season)
+{
+	return season.empty() ? std::format("{}.{}.{}.{}.bto", world, level, x, y) : std::format("{}.{}.{}.{}.{}.bto", world, level, x, y, season);
+}
 
 std::optional<ChunkName> parseChunkFileName(std::string_view name)
 {

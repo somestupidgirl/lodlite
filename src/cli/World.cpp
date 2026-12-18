@@ -3,6 +3,7 @@
 #include "ObjectChunk.h"
 #include "util/Text.h"
 #include "util/Parallel.h"
+#include "util/Hash.h"
 
 #include "LodOutput.h"
 #include "Gpu.h"
@@ -12,6 +13,7 @@
 #include "TreeImpostors.h"
 #include "PbrPatcher.h"
 #include "PointIndex.h"
+#include "Seasons.h"
 #include "StandIns.h"
 #include "WorldLod.h"
 #include "WorldSelection.h"
@@ -114,7 +116,8 @@ namespace {
 	public:
 		explicit WorldLodRun(const Args& a_args) :
 			a(a_args), mo2(openToWrite(a)), files(mo2.plugins(&problems)), names(pluginNames(files)), tPlugins(secondsSince(t0)),
-			assets(mo2, names), tIndex(secondsSince(t0)), texGen(loadTexGen(a, mo2, assets, names)), pbr(lod::PbrPatcher::forPGLite(assets)), bake(treeBakeConfig(a))
+			assets(mo2, names), tIndex(secondsSince(t0)), texGen(loadTexGen(a, mo2, assets, names)), pbr(lod::PbrPatcher::forPGLite(assets)), bake(treeBakeConfig(a)),
+			seasons(lod::readSeasonsConfig(assets, a.seasons))
 		{
 			cfg.levels = a.levels;
 			cfg.threads = a.threads;
@@ -128,6 +131,9 @@ namespace {
 			terrainCfg.defaultNormal = mo2.iniSetting("Landscape", "sDefaultLandNormalTexture");
 			sharedKey = lod::worldLodSharedKey(assets, names, cfg,
 				{a.trees ? &bake : nullptr, a.clip, texGen ? &*texGen : nullptr, true, pbr.get(), a.terrainTiles ? &terrainCfg : nullptr});
+			if (const uint64_t sk = lod::seasonsKey(seasons, assets))  // only with seasons built: other setups keep their keys
+				sharedKey = Fnv{}.add(sharedKey).add(sk).h;
+			printSeasons();
 			if (pbr)
 				std::println("PGLite TruePBR: on ({} configs in PBRNifPatcher)", pbr->configFiles());
 			std::println("inputs: {} plugins, {} loose files in {} folders, {} archives ({:.1f} s: plugins {:.1f}, file index {:.1f}, TexGen rules {:.1f})", names.size(),
@@ -138,8 +144,11 @@ namespace {
 		// otherwise the comma-separated editor IDs given.
 		std::vector<std::string> worlds()
 		{
-			if (a.world != "all")
-				return worldList(a);
+			if (a.world != "all") {
+				auto list = worldList(a);
+				noteUnbuiltSeasonWorlds(list);
+				return list;
+			}
 			const uint64_t key = lod::lodWorldsKey(assets, names);
 			auto sel = lod::cachedLodWorlds(a.out, key);
 			const bool cached = sel.has_value();
@@ -160,6 +169,7 @@ namespace {
 			for (auto& w : *sel)
 				list += (list.empty() ? "" : ", ") + w;
 			std::println("worlds with LOD{}: {}: {}", cached ? " (same plugins and LODSettings as the last run)" : "", sel->size(), list);
+			noteUnbuiltSeasonWorlds(*sel);
 			return *sel;
 		}
 
@@ -169,7 +179,10 @@ namespace {
 			const auto tw = std::chrono::steady_clock::now();
 			// Same plugins, files and settings as the last complete build, outputs in place: nothing to do.
 			const uint64_t inputsKey = lod::worldLodInputsKey(sharedKey, world);
-			if (!a.force && a.compare.empty() && lod::worldLodCurrent(a.out, world, inputsKey, cfg.largeRefs)) {
+			std::vector<lod::SeasonOutputs> seasonOutputs;
+			for (const auto* s : seasons.forWorld(world))
+				seasonOutputs.push_back({s->suffix, s->objectLod, s->terrainLod && a.terrainTiles});
+			if (!a.force && a.compare.empty() && lod::worldLodCurrent(a.out, world, inputsKey, cfg.largeRefs, seasonOutputs)) {
 				std::println("{}: up to date, same inputs as the last build (--force 1 builds anyway); {:.1f} s", world, secondsSince(tw));
 				return 0;
 			}
@@ -230,7 +243,9 @@ namespace {
 		std::println("{}: chunks {:.1f} s on {} threads; buildWorldLod {:.1f} s; run total {:.1f} s", world, st.chunkSeconds, st.threads, st.totalSeconds,
 			secondsSince(t0));
 
-			buildTerrain(world, worldId, terrain, settings);
+			std::optional<world::TerrainLayers> layers;
+			buildTerrain(world, worldId, terrain, settings, layers);
+			buildSeasons(world, worldId, in, terrain, settings, layers);
 			lod::markWorldLodCurrent(a.out, world, inputsKey);  // every output written: the next run with these inputs has nothing to do
 			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
 				st.standInListWritten ? "written" : "unchanged", st.standInPluginRemoved ? "; lodlite.esp of an older build deleted (the SKSE plugin attaches them now)" : "");
@@ -258,7 +273,8 @@ namespace {
 
 		// Terrain LOD (--terrain-tiles, default on) for a world the engine draws LOD for; off: an
 		// earlier build's files go, so the installed terrain LOD shows again.
-		void buildTerrain(const std::string& world, uint32_t worldId, const world::Terrain& terrain, const std::optional<lod::LodSettings>& settings)
+		void buildTerrain(const std::string& world, uint32_t worldId, const world::Terrain& terrain, const std::optional<lod::LodSettings>& settings,
+			std::optional<world::TerrainLayers>& layersOut)
 		{
 			if (!a.terrainTiles || !settings) {
 				if (const size_t n = lod::removeTerrainLod(a.out, world))
@@ -267,13 +283,113 @@ namespace {
 			}
 			auto& p = parts();
 			const auto tl = std::chrono::steady_clock::now();
-			const auto layers = world::TerrainLayers::build(p.lo, worldId);
+			const auto& layers = layersOut.emplace(world::TerrainLayers::build(p.lo, worldId));
 			const double layerSeconds = secondsSince(tl);
 			const auto st = lod::buildTerrainLod({terrain, layers, p.model, assets, *settings, world}, a.out, terrainCfg);
 			for (const auto& [level, ls] : st.levels)
 				std::println("terrain level {:2}: {} tiles: {} built, {} unchanged, {} removed; built: {} vertices", level, ls.nodes, ls.built, ls.unchanged, ls.removed, ls.vertices);
 			std::println("terrain LOD: {:.1f} s (layers {:.1f} s); {} texture levels decoded, {} landscape texture files unreadable; pixels built from LAND {}, installed tiles {}, default texture {}", layerSeconds + st.seconds, layerSeconds,
 				st.decodes, st.unreadable, st.bake.landPixels, st.bake.installedPixels, st.bake.defaultPixels);
+		}
+
+		// Seasons of Skyrim (lod/Seasons): each season the world is listed in, after its default
+		// build (whose terrain files the seasonal terrain links to): object LOD with the season's base
+		// swaps in the model (put back after), terrain LOD with its land texture swaps. A season no
+		// longer built for the world loses its files.
+		void buildSeasons(const std::string& world, uint32_t worldId, const lod::WorldLodInputs& base, const world::Terrain& terrain,
+			const std::optional<lod::LodSettings>& settings, std::optional<world::TerrainLayers>& layers)
+		{
+			const auto list = seasons.forWorld(world);
+			for (const std::string_view suffix : lod::kSeasonSuffixes) {
+				const auto it = std::ranges::find_if(list, [&](const lod::SeasonConfig* s) { return s->suffix == suffix; });
+				const lod::SeasonConfig* s = it == list.end() ? nullptr : *it;
+				const bool objects = s && s->objectLod;
+				const bool terrainOn = s && s->terrainLod && a.terrainTiles && settings;
+				if (!objects || !terrainOn)
+					if (const size_t n = lod::removeSeasonLod(a.out, world, suffix, !objects, !terrainOn))
+						std::println("season {}: {} files of an earlier build deleted (not built for {} now)", suffix, n, world);
+				if (!s)
+					continue;
+				auto& p = parts();
+				const lod::SeasonSwaps& sw = swapsOf(*s);
+				if (objects) {
+					std::vector<uint32_t> worldIds{worldId};
+					for (const auto* child : lod::mergedChildren(p.model, worldId))
+						for (const auto& [id, w] : p.model.worlds)
+							if (&w == child)
+								worldIds.push_back(id);
+					struct Undo {
+						lod::SeasonSwapUndo list;
+						~Undo() { lod::undoSeasonSwaps(list); }
+					} undo{lod::applySeasonSwaps(p.model, worldIds, *s, sw)};
+					lod::WorldLodInputs in = base;
+					in.season = s->suffix;
+					in.standIns = false;
+					const auto st = lod::buildWorldLod(in, cfg, [](const std::string& line) { std::println("{}", line); });
+					size_t built = 0, unchanged = 0, removed = 0;
+					for (const auto& [level, ls] : st.levels) {
+						built += ls.built;
+						unchanged += ls.unchanged;
+						removed += ls.removed;
+					}
+					std::println("season {} objects: {} refs swapped; chunks {} built, {} unchanged, {} removed; object atlas {} pages ({} written); {:.1f} s",
+						s->suffix, undo.list.size(), built, unchanged, removed, st.objectAtlas.pages, st.objectAtlas.pagesWritten, st.totalSeconds);
+				}
+				if (terrainOn) {
+					if (!layers)
+						layers.emplace(world::TerrainLayers::build(p.lo, worldId));
+					size_t cells = 0;
+					const auto swapped = layers->withTextureSwaps(sw.landTextures, &cells);
+					const auto st = lod::buildTerrainLod({terrain, swapped, p.model, assets, *settings, world, s->suffix}, a.out, terrainCfg);
+					size_t built = 0, linked = 0, unchanged = 0, removed = 0;
+					for (const auto& [level, ls] : st.levels) {
+						built += ls.built;
+						linked += ls.linked;
+						unchanged += ls.unchanged;
+						removed += ls.removed;
+					}
+					std::println("season {} terrain: {} cells with swapped land textures; tiles {} built, {} linked to the default, {} unchanged, {} removed; installed tiles {} copied, {} unchanged; {:.1f} s",
+						s->suffix, cells, built, linked, unchanged, removed, st.installedCopies, st.installedKept, st.seconds);
+				}
+			}
+		}
+
+		// A season's swaps, resolved once per run.
+		const lod::SeasonSwaps& swapsOf(const lod::SeasonConfig& s)
+		{
+			if (const auto it = swaps.find(s.suffix); it != swaps.end())
+				return it->second;
+			auto& p = parts();
+			const auto& sw = swaps.emplace(s.suffix, lod::resolveSeasonSwaps(s, p.model, p.lo, assets)).first->second;
+			std::println("season {} swaps: {} lines; {} base objects, {} land textures; {} not loaded, {} in a section switched off or of another record type",
+				s.suffix, sw.lines, sw.bases.size(), sw.landTextures.size(), sw.unresolved, sw.wrongSection);
+			return sw;
+		}
+
+		void printSeasons() const
+		{
+			if (!seasons.installed)
+				return;
+			std::string list;
+			for (const auto& s : seasons.seasons)
+				list += std::format("{}{} ({} swap files{}{})", list.empty() ? "" : ", ", s.suffix, s.swapFiles.size(), s.objectLod ? "" : ", no objects",
+					s.terrainLod ? "" : ", no terrain");
+			std::println("Seasons of Skyrim: seasonal LOD for {}", list.empty() ? "no season" : list);
+			for (const auto& n : seasons.notes)
+				std::println("  {}", n);
+			for (const auto& s : seasons.seasons)
+				if (!s.appliesTo("Tamriel"))
+					std::println("  {}: Tamriel is not in its Worldspaces: Seasons of Skyrim switches seasonal LOD on by Tamriel's files, so no world shows {} LOD", s.suffix, s.suffix);
+		}
+
+		// Worlds a season lists that this run does not build: Seasons of Skyrim asks for their LOD by
+		// seasonal names, which only another tool's output can provide.
+		void noteUnbuiltSeasonWorlds(const std::vector<std::string>& built) const
+		{
+			for (const auto& s : seasons.seasons)
+				for (const auto& w : s.worlds)
+					if (!std::ranges::any_of(built, [&](const std::string& b) { return iequals(b, w); }) && lod::readLodSettings(assets, w))  // own LOD (city worlds draw their parent's)
+						std::println("  season {}: {} is listed in its Worldspaces but not built here: its LOD in that season comes from another tool's seasonal files, or is missing", s.suffix, w);
 		}
 
 		// Tree impostor cache totals of the whole run (only when a world was built).
@@ -347,6 +463,8 @@ namespace {
 		lod::WorldLodConfig cfg;
 		const lod::TreeBakeConfig bake;
 		lod::TerrainLodConfig terrainCfg;
+		lod::SeasonsConfig seasons;  // Seasons of Skyrim (none when not installed or --seasons 0)
+		std::map<std::string, lod::SeasonSwaps> swaps;  // per season suffix (swapsOf)
 		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
 		std::unique_ptr<Parts> parts_;
 	};

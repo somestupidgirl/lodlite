@@ -11,6 +11,7 @@ lodlite automatically builds object, tree, and terrain LOD directly from your ac
 - **Object LOD + AutoLod:** Uses shipped `_lod` models from vanilla/mods when available and automatically simplifies full models with `meshoptimizer` when none exist (with refraction shader filtering, ground-blend skirt removal, MODS alternate textures, BOS `_SWAP.ini` support, and BC7 object atlasing).
 - **Tree LOD:** GPU-baked crossed-card tree impostors cached by content hash, matching the active modlist's exact tree meshes and textures.
 - **Terrain LOD:** Generates `.btr` terrain & water meshes (including water-only ocean tiles) plus linear-light diffuse and normal maps directly from `LAND` records, matching TruePBR / Community Shaders landscapes.
+- **Seasons of Skyrim:** When `po3_SeasonsOfSkyrim.dll` is installed, builds seasonal object and terrain LOD (`*.WIN.bto`, `*.WIN.btr`, `*.WIN.dds`, …) for every season the calendar can show, from the `Data\Seasons\*_WIN/SPR/SUM/AUT.ini` base-object and landscape-texture swaps, in the worldspaces listed in `po3_SeasonsOfSkyrim.ini`. Terrain tiles that a season does not change are hard-linked to the default tiles, so they take no extra disk space.
 - **PGLite / TruePBR aware:** Reads `PBRNifPatcher` configs directly so distant object and terrain LOD follow your PBR setup without needing pre-patched meshes.
 - **Standalone texture stitching:** Automatically derives stitch rules from shipped LOD textures and synthesizes `*noalpha` textures without requiring `DynDOLOD` to be installed (if `Tools\DynDOLOD\Configs` is present, its rules are used as an optional bonus).
 - **SKSE Runtime (`lodlite.dll`):**
@@ -49,7 +50,7 @@ There are two files to install:
 
 - **Runtime (`Data\SKSE\Plugins\lodlite.ini`):** Toggle `[MidRing]`, `[StandIns]`, and `[Dynamic]`, or adjust `fDistanceScale`, `fNightStart`, `fNightEnd`, and `iMaxActive`.
 - **MidRing performance tuning:** MidRing uses your existing `SkyrimPrefs.ini` `[General] uLargeRefLODGridSize` (e.g. `11`, `9`, `7`, or `5`). Lowering it reduces distant full-model GPU load; setting `[MidRing] bEnabled = 0` falls back to vanilla engine large refs.
-- **MO2 plugin settings:** In MO2 **Settings → Plugins → lodlite**, configure `output_mod`, `runtime_mod`, and `executables`. Unchecking the `lodlite - Output` mod in MO2 turns lodlite builds off cleanly.
+- **MO2 plugin settings:** In MO2 **Settings → Plugins → lodlite**, configure `output_mod`, `runtime_mod`, `executables`, `terrain_vertex_colors`, and `seasons` (seasonal LOD for Seasons of Skyrim; CLI `--seasons 0|1`). Unchecking the `lodlite - Output` mod in MO2 turns lodlite builds off cleanly.
 - **Logs:**
   - Build log: `<MO2 Instance>\logs\lodlite.log`
   - Runtime SKSE log: `Documents\My Games\Skyrim Special Edition\SKSE\lodlite.log`
@@ -59,6 +60,7 @@ There are two files to install:
 - **Skyrim AE 1.6.1170 + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet).
 - **Dynamic LOD animations** (e.g. spinning windmill sails at LOD distance) are still work-in-progress; quest-stage switching and night-glow LOD are active.
 - **Occlusion (`TVDT`)** is not injected yet (parked unless performance testing shows a need).
+- **Seasons of Skyrim:** Seasonal LOD covers object and terrain LOD. The SKSE runtime (mid ring, stand-ins, dynamic LOD) still shows the default models in every season. Each season gets its own object atlas, and a cold build takes about one extra object LOD build per season. The plugin turns seasonal LOD on based on Tamriel's files, so Tamriel must be in each season's `Worldspaces`.
 - **City LOD sheets without `TexGen Output`:** Far city sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.
 
 ## Building From Source
