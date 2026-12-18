@@ -91,6 +91,17 @@ struct ChunkRef {
 	const world::Worldspace* world = nullptr;
 };
 
+// DynDOLOD's CrownBrightness / TrunkBrightness / FlatTrunkBrightness: multiplied into the vertex
+// colours (RGB, clamped to 0..1; a shape without colours counts as white) of the parts of tree LOD
+// models (trees, and statics drawing a 3D tree LOD model) whose shape name contains "crown",
+// "trunk" or "flattrunk", case-blind (a flattrunk part takes FlatTrunkBrightness only; hybrid models
+// name their parts so). 1: unchanged.
+struct TreeBrightness {
+	float crown = 1, trunk = 1, flatTrunk = 1;
+	bool any() const { return crown != 1 || trunk != 1 || flatTrunk != 1; }
+	float of(std::string_view shapeName) const;  // 1 for a shape with none of the names
+};
+
 // The LOD model a base uses at one level: a file-name match for its model, else for a model
 // an earlier plugin gave it (generators rename meshes, LOD models keep the original name),
 // else its MNAM (statics). Path as found: file-name matches start with meshes\\, MNAM does not.
@@ -196,6 +207,8 @@ struct ChunkRequest {
 	// Ultra tree LOD at this chunk's level: trees with a 3D tree LOD model draw it instead of a
 	// billboard (refLodModel tree3d).
 	bool ultraTrees = false;
+	// Vertex colour factors for the crown / trunk parts of tree LOD models.
+	TreeBrightness treeBrightness;
 };
 
 // How deep a triangle must be, everywhere, to be clipped. Under the ground: just the gap between

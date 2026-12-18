@@ -47,6 +47,7 @@ struct Args {
 	bool trees = true;        // chunk: tree billboards
 	bool impostors = false;   // chunk: octahedral impostor trees instead of billboards (drawn by our CS fork only)
 	std::vector<int> ultraTrees;  // world / chunk: levels whose trees draw their 3D tree LOD model (DynDOLOD ultra Level0; empty: billboards)
+	float crownBrightness = 1, trunkBrightness = 1, flatTrunkBrightness = 1;  // world / chunk: tree LOD models' crown / trunk / flattrunk vertex colours (lod::TreeBrightness)
 	fs::path out, report, png;
 	fs::path cache;           // tree impostor cache (default: next to the exe)
 	std::vector<int> levels{4, 8, 16};  // world

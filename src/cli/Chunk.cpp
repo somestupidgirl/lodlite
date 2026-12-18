@@ -138,6 +138,7 @@ int chunk(const Args& a)
 	req.largeRefs = &lod::largeRefSet(a.largeRefs, *w, ring);
 	req.autoLod = &autoLod;
 	req.ultraTrees = std::ranges::contains(a.ultraTrees, a.level);
+	req.treeBrightness = {a.crownBrightness, a.trunkBrightness, a.flatTrunkBrightness};
 	std::println("{}: {} refs in -LargeRef shapes ({}; RNAM lists {}, engine keeps {})", a.world, req.largeRefs->size(),
 		a.largeRefs == lod::LargeRefMode::Ring ? "mid ring" : "engine", w->listedLargeRefs.size(), w->largeRefs.size());
 	for (auto& o : in.stats.worldOverrides)

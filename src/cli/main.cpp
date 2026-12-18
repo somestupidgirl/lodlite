@@ -25,7 +25,7 @@ namespace {
 		{"scan", scan, kInstance,
 			"scan --instance <MO2 dir> [--profile NAME] [--world EDID]: load order and world record counts"},
 		{"chunk", chunk, kInstance,
-			"chunk --instance <MO2 dir> [--world EDID] --level 4 --x X --y Y [--compare <bto>] [--out <mod dir>] [--report <txt>] [--trees 0|1] [--ultra-trees 4] [--size <tree view px>] [--auto-lod 0|1] [--lod-pick-fit 0|1] [--texgen 0|1] [--texgen-program 0|1] [--texgen-derive 0|1]"},
+			"chunk --instance <MO2 dir> [--world EDID] --level 4 --x X --y Y [--compare <bto>] [--out <mod dir>] [--report <txt>] [--trees 0|1] [--ultra-trees 4] [--crown-brightness 1] [--trunk-brightness 1] [--flat-trunk-brightness 1] [--size <tree view px>] [--auto-lod 0|1] [--lod-pick-fit 0|1] [--texgen 0|1] [--texgen-program 0|1] [--texgen-derive 0|1]"},
 		{"world", worldLod, kInstance | kOut,
 			"world --instance <MO2 dir> [--world EDID] --out <mod dir> [--levels 4,8,16] [--threads N] [--trees 0|1] [--clip 0|1] [--auto-lod 0|1] [--lod-pick-fit 0|1] [--texgen 0|1] [--texgen-program 0|1] [--texgen-derive 0|1] [--terrain-tiles 0|1] [--terrain-vertex-colors 0|1] [--seasons 0|1] [--force 1] [--compare <objects dir>] [--report <tsv>]"},
 		{"audit", audit, kInstance,

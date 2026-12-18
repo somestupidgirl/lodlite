@@ -250,6 +250,8 @@ uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std
 		for (int l : cfg.ultraTreeLevels)
 			h.add(l);
 	}
+	if (cfg.treeBrightness.any())  // only when set, as above
+		h.add(uint32_t{0x0B1C3E5}).add(cfg.treeBrightness.crown).add(cfg.treeBrightness.trunk).add(cfg.treeBrightness.flatTrunk);
 	h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
 	if (choices.terrain)  // only when on: keys of builds without terrain LOD stay as they were
 		h.add(terrainLodKey(*choices.terrain));
@@ -556,6 +558,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			for (const auto& m : base.earlierModels)
 				h.str(m);
 			if (auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod, cfg.ultraTreesAt(j.key.level))) {
+				if (cfg.treeBrightness.any() && (base.kind == world::BaseKind::Tree || std::string_view(c->source) == "3D tree LOD"))  // a tree LOD model's crown / trunk colours
+					h.add(cfg.treeBrightness.crown).add(cfg.treeBrightness.trunk).add(cfg.treeBrightness.flatTrunk);
 				const std::string path = meshesPath(c->path);
 				h.str(path).add(stampOf(path)).add(dressInputsOf(c->path));
 				if (c->generated)  // simplified with these settings (budgets, errors)
@@ -605,6 +609,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.autoLod = &cfg.autoLod;
 		req.dynamicRefs = dynExcl;
 		req.ultraTrees = cfg.ultraTreesAt(j.key.level);
+		req.treeBrightness = cfg.treeBrightness;
 		return req;
 	};
 	stats.threads = threadCount(cfg.threads);

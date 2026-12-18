@@ -41,6 +41,7 @@ struct WorldLodConfig {
 	// (LodModelIndex::findTree3d) in place of a billboard. Empty: billboards at every level.
 	std::vector<int> ultraTreeLevels;
 	bool ultraTreesAt(int level) const { return std::ranges::contains(ultraTreeLevels, level); }
+	TreeBrightness treeBrightness;  // crown / trunk parts of tree LOD models (ObjectChunk.h)
 };
 
 struct WorldLodInputs {

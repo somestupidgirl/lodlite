@@ -429,6 +429,18 @@ bool MeshCache::isLoadableTexture(const std::string& path)
 	return ddsLoadable_.try_emplace(key, ok).first->second;
 }
 
+float TreeBrightness::of(std::string_view shapeName) const
+{
+	const std::string n = lower(shapeName);
+	if (n.find("flattrunk") != std::string::npos)
+		return flatTrunk;
+	if (n.find("trunk") != std::string::npos)
+		return trunk;
+	if (n.find("crown") != std::string::npos)
+		return crown;
+	return 1.0f;
+}
+
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
 	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d)
 {
@@ -629,6 +641,8 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 			continue;
 		}
 		const auto* parts = meshes.dressed(oc->model, oc->base->model, textureSwaps(*req.model, *oc->base));
+		// Tree LOD models: crown / trunk brightness (TreeBrightness).
+		const bool treeModel = req.treeBrightness.any() && (oc->base->kind == world::BaseKind::Tree || std::string_view(oc->source) == "3D tree LOD");
 		const size_t outcomeIdx = st.outcomes.size();
 		st.outcomes.push_back(std::move(*oc));
 		++st.refs;
@@ -639,6 +653,7 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 		for (auto& m : *parts) {
 			if (!fitsOneShape(m))
 				continue;
+			const float brightness = treeModel ? req.treeBrightness.of(m.name) : 1.0f;
 			const auto wp = worldPositions(m, *r, rot);
 			const auto tris = keptTriangles(m, wp, clip);
 			st.clippedTriangles += m.triangles.size() - tris.size();
@@ -718,7 +733,11 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 				if (!m.uvs.empty())
 					uv = {m.uvs[i][0] * uvScale[0] + uvOff[0], m.uvs[i][1] * uvScale[1] + uvOff[1]};
 				s.uvs.push_back(placed ? req.atlas->map(*placed, {uv[0] - shift[0], uv[1] - shift[1]}) : uv);
-				s.colors.push_back(m.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : m.colors[i]);
+				auto color = m.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : m.colors[i];
+				if (brightness != 1.0f)
+					for (int c = 0; c < 3; ++c)
+						color[c] = std::clamp(color[c] * brightness, 0.0f, 1.0f);
+				s.colors.push_back(color);
 			}
 			for (auto& t : tris)
 				s.triangles.push_back({remap[t[0]] + first, remap[t[1]] + first, remap[t[2]] + first});

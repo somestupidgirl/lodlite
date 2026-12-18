@@ -126,6 +126,7 @@ namespace {
 			cfg.autoLod.enabled = a.autoLod;
 			cfg.lodPickFit = a.lodPickFit;
 			cfg.ultraTreeLevels = a.ultraTrees;
+			cfg.treeBrightness = {a.crownBrightness, a.trunkBrightness, a.flatTrunkBrightness};
 			terrainCfg.threads = a.threads;
 			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
 			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");

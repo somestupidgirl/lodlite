@@ -97,6 +97,9 @@ class Lodlite(mobase.IPluginTool):
                 "Ultra tree LOD: trees with a 3D tree LOD model (<tree>_<CRC32>passthru_lod.nif, from tree LOD packs) draw it in the nearest LOD level (4) instead of a billboard; costs GPU time",
                 False,
             ),
+            mobase.PluginSetting("crown_brightness", "Tree LOD models: factor on the vertex colours of crown shapes (DynDOLOD's CrownBrightness; 1.0 = unchanged, 0 to 4)", 1.0),
+            mobase.PluginSetting("trunk_brightness", "Tree LOD models: factor on the vertex colours of trunk shapes (DynDOLOD's TrunkBrightness; 1.0 = unchanged, 0 to 4)", 1.0),
+            mobase.PluginSetting("flat_trunk_brightness", "Tree LOD models: factor on the vertex colours of hybrid models' flat trunk shapes (DynDOLOD's FlatTrunkBrightness; 1.0 = unchanged, 0 to 4)", 1.0),
             mobase.PluginSetting(
                 "terrain_vertex_colors",
                 "Bake landscape vertex colors (LAND VCLR) into terrain LOD textures (disable if a mod or shader disables landscape vertex colors in game)",
@@ -119,6 +122,14 @@ class Lodlite(mobase.IPluginTool):
         if isinstance(val, str):
             return val.strip().lower() not in ("0", "false", "no", "off")
         return default if val is None else bool(val)
+
+    def _float_setting(self, key: str, default: float = 1.0) -> float:
+        val = self._setting(key)
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        return min(max(f, 0.0), 4.0)
 
     def _parent(self):
         return self._window or QApplication.activeWindow()
@@ -261,6 +272,11 @@ class Lodlite(mobase.IPluginTool):
             pass
         if self._bool_setting("ultra_trees", False):
             args += ["--ultra-trees", "4"]
+        for key, flag in (("crown_brightness", "--crown-brightness"), ("trunk_brightness", "--trunk-brightness"),
+                          ("flat_trunk_brightness", "--flat-trunk-brightness")):
+            factor = self._float_setting(key)
+            if abs(factor - 1.0) > 1e-6:
+                args += [flag, f"{factor:g}"]
         if not self._bool_setting("terrain_vertex_colors", True):
             args += ["--terrain-vertex-colors", "0"]
         if not self._bool_setting("seasons", True):
