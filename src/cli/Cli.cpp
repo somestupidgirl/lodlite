@@ -74,6 +74,18 @@ Args parse(int argc, char** argv)
 		else if (k == "--size") a.size = toInt(k, v, 0);
 		else if (k == "--trees") a.trees = v != "0";
 		else if (k == "--impostors") a.impostors = v != "0";
+		else if (k == "--ultra-trees") {  // levels, comma-separated; 0: none
+			a.ultraTrees.clear();
+			for (size_t p = 0; p < v.size();) {
+				const size_t q = v.find(',', p);
+				if (const int l = toInt(k, std::string_view(v).substr(p, q - p), 0); l != 0) {
+					if (l != 4 && l != 8 && l != 16 && l != 32)
+						throw std::runtime_error("--ultra-trees: levels 4, 8, 16, 32 or 0");
+					a.ultraTrees.push_back(l);
+				}
+				p = q == std::string::npos ? v.size() : q + 1;
+			}
+		}
 		else if (k == "--clip") a.clip = v != "0";
 		else if (k == "--texgen") a.texGen = v != "0";
 		else if (k == "--atlas") a.atlas = v != "0";

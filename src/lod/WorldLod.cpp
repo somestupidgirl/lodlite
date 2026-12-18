@@ -245,6 +245,11 @@ uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std
 	h.add(choices.pbr ? choices.pbr->key() : uint64_t{0});  // PGLite, its settings and the PBRNifPatcher configs (not below meshes\ or textures\)
 	h.add(bosSwapsKey(assets));                             // Base Object Swapper Data\*_SWAP.ini files
 	h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
+	if (!cfg.ultraTreeLevels.empty()) {  // only when on: keys of builds without ultra trees stay as they were
+		h.add(uint32_t{0x0172EE5});
+		for (int l : cfg.ultraTreeLevels)
+			h.add(l);
+	}
 	h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
 	if (choices.terrain)  // only when on: keys of builds without terrain LOD stay as they were
 		h.add(terrainLodKey(*choices.terrain));
@@ -550,7 +555,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base)));
 			for (const auto& m : base.earlierModels)
 				h.str(m);
-			if (auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod)) {
+			if (auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod, cfg.ultraTreesAt(j.key.level))) {
 				const std::string path = meshesPath(c->path);
 				h.str(path).add(stampOf(path)).add(dressInputsOf(c->path));
 				if (c->generated)  // simplified with these settings (budgets, errors)
@@ -599,6 +604,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.largeRefs = &large;
 		req.autoLod = &cfg.autoLod;
 		req.dynamicRefs = dynExcl;
+		req.ultraTrees = cfg.ultraTreesAt(j.key.level);
 		return req;
 	};
 	stats.threads = threadCount(cfg.threads);

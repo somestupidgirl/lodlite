@@ -46,6 +46,7 @@ struct Args {
 	int views = 0, size = 0;  // bake: side views (0: the world build's), tree view size (0: the command's default)
 	bool trees = true;        // chunk: tree billboards
 	bool impostors = false;   // chunk: octahedral impostor trees instead of billboards (drawn by our CS fork only)
+	std::vector<int> ultraTrees;  // world / chunk: levels whose trees draw their 3D tree LOD model (DynDOLOD ultra Level0; empty: billboards)
 	fs::path out, report, png;
 	fs::path cache;           // tree impostor cache (default: next to the exe)
 	std::vector<int> levels{4, 8, 16};  // world

@@ -430,9 +430,23 @@ bool MeshCache::isLoadableTexture(const std::string& path)
 }
 
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod)
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d)
 {
 	const int li = lodLevelIndex(level);
+	if (tree3d && lodModels && (base.kind == world::BaseKind::Tree || base.kind == world::BaseKind::Static)) {
+		auto model = lodModels->findTree3d(base.model, assets);
+		for (size_t i = 0; !model && i < base.earlierModels.size(); ++i)
+			model = lodModels->findTree3d(base.earlierModels[i], assets);
+		auto texturesThere = [&](const std::string& path) {
+			const auto* parts = meshes.get(path);
+			return parts && !parts->empty() && std::ranges::all_of(*parts, [&](const nif::Mesh& m) {
+				const std::string& t = m.material.textures[0];
+				return t.empty() || assets.stamp(texturesPath(t)) != 0;
+			});
+		};
+		if (model && texturesThere(*model))
+			return LodModelChoice{*model, "3D tree LOD"};
+	}
 	auto choice = chooseLodModel(base, li, lodModels, assets);
 	if (!choice) {
 		// Only objects no mod gives any LOD model: a set that stops at a level was cut there on purpose.
@@ -507,7 +521,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	const bool large = world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
 	RefOutcome o{id, r, &base, world, K::Built, large};
 	bool generated = false;
-	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod)) {
+	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, req.ultraTrees)) {
 		o.model = std::move(c->path);
 		o.source = c->source;
 		generated = c->generated;

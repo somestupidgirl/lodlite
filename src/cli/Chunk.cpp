@@ -137,6 +137,7 @@ int chunk(const Args& a)
 	const auto ring = a.largeRefs == lod::LargeRefMode::Ring ? lod::ringRefs(model, *w) : std::unordered_set<uint32_t>{};
 	req.largeRefs = &lod::largeRefSet(a.largeRefs, *w, ring);
 	req.autoLod = &autoLod;
+	req.ultraTrees = std::ranges::contains(a.ultraTrees, a.level);
 	std::println("{}: {} refs in -LargeRef shapes ({}; RNAM lists {}, engine keeps {})", a.world, req.largeRefs->size(),
 		a.largeRefs == lod::LargeRefMode::Ring ? "mid ring" : "engine", w->listedLargeRefs.size(), w->largeRefs.size());
 	for (auto& o : in.stats.worldOverrides)

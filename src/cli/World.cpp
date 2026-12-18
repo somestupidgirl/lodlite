@@ -125,6 +125,7 @@ namespace {
 			cfg.largeRefs = a.largeRefs;
 			cfg.autoLod.enabled = a.autoLod;
 			cfg.lodPickFit = a.lodPickFit;
+			cfg.ultraTreeLevels = a.ultraTrees;
 			terrainCfg.threads = a.threads;
 			terrainCfg.bake.vertexColorStrength = a.terrainVertexColors ? 1.0f : 0.0f;
 			terrainCfg.defaultDiffuse = mo2.iniSetting("Landscape", "sDefaultLandDiffuseTexture");
@@ -440,8 +441,10 @@ namespace {
 		{
 			if (!parts_) {
 				parts_ = std::make_unique<Parts>(a, files, &problems, assets, bake, pbr.get(), cfg.lodPickFit);  // cfg: the value the shared key hashed
-				std::println("world model: {} plugins in {:.1f} s; LOD models: {} static, {} dynamic, {} glow; ready after {:.1f} s", parts_->stats.plugins,
-					parts_->stats.seconds, parts_->lodModels.files(), parts_->dynamicModels.dynamicFiles(), parts_->dynamicModels.glowFiles(), secondsSince(t0));
+				std::println("world model: {} plugins in {:.1f} s; LOD models: {} static, {} dynamic, {} glow, {} 3D tree{}; ready after {:.1f} s", parts_->stats.plugins,
+					parts_->stats.seconds, parts_->lodModels.files(), parts_->dynamicModels.dynamicFiles(), parts_->dynamicModels.glowFiles(), parts_->lodModels.tree3dFiles(),
+					cfg.ultraTreeLevels.empty() ? " (ultra trees off)" : std::format(" (ultra trees at level {})", [&] { std::string s; for (int l : cfg.ultraTreeLevels) s += std::format("{}{}", s.empty() ? "" : ",", l); return s; }()),
+					secondsSince(t0));
 				if (parts_->bos.files)
 					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped)",
 						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom);

@@ -96,7 +96,7 @@ struct ChunkRef {
 // else its MNAM (statics). Path as found: file-name matches start with meshes\\, MNAM does not.
 struct LodModelChoice {
 	std::string path;
-	const char* source = "";  // "file name", "file name (earlier model)", "MNAM" or "generated"
+	const char* source = "";  // "file name", "file name (earlier model)", "MNAM", "generated" or "3D tree LOD"
 	bool generated = false;   // path is an autoLodPath: simplified from the full model (AutoLod)
 };
 std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets);
@@ -117,8 +117,11 @@ bool isRockClutter(const world::BaseObject& base);
 // finer for skyline objects; with autoLod, a model generated from the full model when no shipped
 // one exists (refs below AutoLodConfig::minSize are dropped by classifyRef, not here, so the input
 // hash needs no model read). The chunk builder and the chunk input hash both use it.
+// tree3d (ultra tree LOD at this level): trees and tree statics take their 3D tree LOD model
+// (LodModelIndex::findTree3d) before anything else, when every texture it names exists (hybrid
+// models name TexGen's trunk billboards; without them the tree stays a billboard).
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr);
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr, bool tree3d = false);
 
 // Every ref of a world and its merged child worlds, sorted by FormID.
 std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged);
@@ -190,6 +193,9 @@ struct ChunkRequest {
 	// Always-present refs promoted to runtime dynamic LOD (animated windmills, waterfalls, ships, fires):
 	// omitted from static BTO chunks so no frozen copy draws under the animated runtime clone.
 	const std::unordered_set<uint32_t>* dynamicRefs = nullptr;
+	// Ultra tree LOD at this chunk's level: trees with a 3D tree LOD model draw it instead of a
+	// billboard (refLodModel tree3d).
+	bool ultraTrees = false;
 };
 
 // How deep a triangle must be, everywhere, to be clipped. Under the ground: just the gap between

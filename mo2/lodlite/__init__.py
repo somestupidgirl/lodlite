@@ -93,6 +93,11 @@ class Lodlite(mobase.IPluginTool):
             mobase.PluginSetting("output_mod", "The mod that receives the LOD; uncheck it to disable lodlite", "lodlite - Output"),
             mobase.PluginSetting("runtime_mod", "The SKSE runtime mod (lodlite.dll) paired with the output mod", "lodlite"),
             mobase.PluginSetting(
+                "ultra_trees",
+                "Ultra tree LOD: trees with a 3D tree LOD model (<tree>_<CRC32>passthru_lod.nif, from tree LOD packs) draw it in the nearest LOD level (4) instead of a billboard; costs GPU time",
+                False,
+            ),
+            mobase.PluginSetting(
                 "terrain_vertex_colors",
                 "Bake landscape vertex colors (LAND VCLR) into terrain LOD textures (disable if a mod or shader disables landscape vertex colors in game)",
                 True,
@@ -254,6 +259,8 @@ class Lodlite(mobase.IPluginTool):
                     args += ["--skyrim-ini", skyrim_ini]
         except Exception:
             pass
+        if self._bool_setting("ultra_trees", False):
+            args += ["--ultra-trees", "4"]
         if not self._bool_setting("terrain_vertex_colors", True):
             args += ["--terrain-vertex-colors", "0"]
         if not self._bool_setting("seasons", True):
