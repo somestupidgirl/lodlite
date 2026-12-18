@@ -1,6 +1,7 @@
 #include "engine/TerrainLod.h"
 
 #include "engine/CallHook.h"
+#include "engine/Runtime.h"
 
 namespace lodlite::engine {
 
@@ -13,7 +14,7 @@ namespace {
 		static std::int32_t X(const std::byte* a_node) { return *reinterpret_cast<const std::int16_t*>(a_node + 0x48); }
 		static std::int32_t Y(const std::byte* a_node) { return *reinterpret_cast<const std::int16_t*>(a_node + 0x4A); }
 		static std::byte* Children(const std::byte* a_node) { return *reinterpret_cast<std::byte* const*>(a_node + 0x30); }
-		// The segment update's own guard (ID 31847): the node's object LOD block (+0x10) is there and its
+		// The segment update's own guard (ID 31847; 1.7.104: 523589): the node's object LOD block (+0x10) is there and its
 		// state (+0xC, bits 28-30) is 3 or 4; otherwise the update does nothing.
 		static bool BlockLoaded(const std::byte* a_node)
 		{
@@ -96,7 +97,7 @@ std::vector<bool> RefreshCellSegments(std::byte* a_manager, std::span<const std:
 	auto* root = *reinterpret_cast<std::byte**>(a_manager + 0x10);
 	if (!root || a_cells.empty())
 		return reached;
-	static REL::Relocation<void (*)(std::byte*)> updateSegments{ REL::ID(31847) };
+	static REL::Relocation<void (*)(std::byte*)> updateSegments{ REL::ID(IsRuntime17() ? 523589 : 31847) };
 	std::vector<std::byte*> nodes;
 	for (std::size_t i = 0; i < a_cells.size(); ++i) {
 		const auto x = static_cast<std::int16_t>(a_cells[i] >> 16), y = static_cast<std::int16_t>(a_cells[i] & 0xFFFF);

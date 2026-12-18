@@ -1,6 +1,7 @@
 #include "engine/Frame.h"
 
 #include "engine/CallHook.h"
+#include "engine/Runtime.h"
 
 #include <mutex>
 #include <vector>
@@ -13,7 +14,7 @@ namespace {
 	std::mutex s_tasksMutex;
 	std::vector<std::function<void()>> s_tasks;
 
-	// Main::Update (ID 36564) +0xC26: a call (to ID 21873) after the frame was rendered.
+	// Main::Update (ID 36564) +0xC26 (1.7.104: +0xC38): a call (to ID 21873) after the frame was rendered.
 	struct FramePoint
 	{
 		static void thunk()
@@ -36,7 +37,7 @@ namespace {
 
 bool InstallFrameHook()
 {
-	return HookCall<FramePoint>(REL::ID(36564), 0xC26, REL::ID(21873), "frame hook");
+	return HookCall<FramePoint>(REL::ID(36564), IsRuntime17() ? 0xC38 : 0xC26, REL::ID(21873), "frame hook");
 }
 
 void AddFrameCallback(std::function<void()> a_callback)

@@ -1,6 +1,6 @@
 # EasyLod - lodlite
 
-Zero-plugin, incremental distant LOD builder and SKSE runtime for **Skyrim Special Edition (AE 1.6.1170)** + **Mod Organizer 2**, by **Mentally0Unstable**.
+Zero-plugin, incremental distant LOD builder and SKSE runtime for **Skyrim Special Edition (AE 1.6.1170 or 1.7.104)** + **Mod Organizer 2**, by **Mentally0Unstable**.
 
 lodlite automatically builds object, tree, and terrain LOD directly from your active MO2 load order before the game launches — rebuilding only what changed (~2 seconds when nothing changed) — replacing the manual TexGen / DynDOLOD / xLODGen output workflow with **no generated `.esm`/`.esp` plugins**.
 
@@ -22,8 +22,8 @@ lodlite automatically builds object, tree, and terrain LOD directly from your ac
 
 ## Requirements
 
-- **Skyrim Special Edition 1.6.1170 (AE)** — offsets are 1.6.1170-only.
-- **SKSE64** for 1.6.1170.
+- **Skyrim Special Edition 1.6.1170 or 1.7.104 (AE)**: the SKSE plugin's offsets are checked for these two builds only.
+- **SKSE64** for your game build (2.2.6 for 1.6.1170, 2.3.1 for 1.7.104).
 - **Address Library for SKSE Plugins (AE)**.
 - **Mod Organizer 2** (MO2 2.5+).
 - **Recommended:** **LOD Refresh Bug Fix** (`SkyrimLODFixes.dll`) — fixes vanilla engine LOD manager cleanup on fast-travel/worldspace changes and a tree-LOD culling race crash.
@@ -58,7 +58,7 @@ There are two files to install:
 
 ## Current Alpha Limitations
 
-- **Skyrim AE 1.6.1170 + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet).
+- **Skyrim AE 1.6.1170 / 1.7.104 + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet).
 - **Dynamic LOD animations** (e.g. spinning windmill sails at LOD distance) are still work-in-progress; quest-stage switching and night-glow LOD are active.
 - **Occlusion (`TVDT`)** is not injected yet (parked unless performance testing shows a need).
 - **Seasons of Skyrim:** Seasonal LOD covers object and terrain LOD, and the SKSE runtime's mid ring, stand-ins and dynamic LOD: each season with object LOD gets its own lists and stand-in models, and the runtime uses the current season's (worked out from `po3_SeasonsOfSkyrim.ini` and the in-game month, as the plugin does). After a change of season, cells already in the mid ring and loaded cells' stand-ins switch over as they reload. Each season gets its own object atlas, and a cold build takes about one extra object LOD build per season. The plugin turns seasonal LOD on based on Tamriel's files, so Tamriel must be in each season's `Worldspaces`.
@@ -69,7 +69,7 @@ There are two files to install:
 Windows, Visual Studio 2022 (MSVC), CMake, Ninja, and vcpkg (manifest mode):
 
 - CLI: `build.cmd Release` → `build\Release\lodlite_cli.exe`
-- SKSE runtime: clone [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) into `runtime\extern\CommonLibSSE-NG` (or set `COMMONLIB_SSE_PATH`), then run `runtime\build.cmd Release` → `runtime\build\Release\lodlite.dll`
+- SKSE runtime: clone the `ng` branch of [alandtse/CommonLibVR](https://github.com/alandtse/CommonLibVR/tree/ng) (CommonLibSSE-NG with 1.6.1170 and 1.7.104 support, 21.0.0 or later) into `runtime\extern\CommonLibSSE-NG` with its submodules (or set `COMMONLIB_SSE_PATH`), then run `runtime\build.cmd Release` → `runtime\build\Release\lodlite.dll`
 - Release archives: `tools\package.ps1` → `out\release\EasyLod-lodlite-SKSE-<version>-alpha.zip` & `EasyLod-lodlite-MO2-Plugin-<version>-alpha.zip`
 
 ## Credits

@@ -2,7 +2,7 @@
 // The terrain manager's object LOD quadtree (built by sub_14050E430 in 1.6.1170) and its per-frame
 // round-robin update, used by the large-ref LOD fix (engine/LargeRefLod).
 //
-// Each object LOD block draws one segment per cell. The segment update (ID 31847) shows or hides a
+// Each object LOD block draws one segment per cell. The segment update (ID 31847; 1.7.104: 523589) shows or hides a
 // node's segments from the state of its cells, but the engine runs it only when a node changes level
 // or fade state; LargeRefLod runs it again itself once a cell's hide time passes (RefreshCellSegments).
 
@@ -28,7 +28,7 @@ void AddTerrainTick(TerrainTick a_tick);
 // The world a terrain manager draws, or null.
 RE::TESWorldSpace* TerrainWorld(std::byte* a_manager);
 
-// Runs the segment update (ID 31847) of each level-4 node holding one of these cells. Returns, per
+// Runs the segment update (ID 31847; 1.7.104: 523589) of each level-4 node holding one of these cells. Returns, per
 // cell, whether its node was updated: false while the quadtree has no root or the node's object LOD
 // block is not loaded (the update does nothing then).
 std::vector<bool> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells);

@@ -64,7 +64,7 @@ SKSEPluginInfo(
 	.Version = REL::Version{ LODLITE_VERSION_MAJOR, LODLITE_VERSION_MINOR, LODLITE_VERSION_PATCH, 0 },
 	.Name = "lodlite"sv,
 	.Author = "Mentally0Unstable"sv,
-	.RuntimeCompatibility = SKSE::PluginDeclaration::RuntimeCompatibility(SKSE::RUNTIME_SSE_1_6_1170))  // offsets and engine structs read in 1.6.1170 only
+	.RuntimeCompatibility = SKSE::PluginDeclaration::RuntimeCompatibility(SKSE::RUNTIME_SSE_1_6_1170, SKSE::RUNTIME_SSE_1_7_104))  // offsets and engine structs checked in these only (engine/Runtime.h)
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
