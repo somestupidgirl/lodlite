@@ -326,7 +326,6 @@ namespace {
 					} undo{lod::applySeasonSwaps(p.model, worldIds, *s, sw)};
 					lod::WorldLodInputs in = base;
 					in.season = s->suffix;
-					in.standIns = false;
 					const auto st = lod::buildWorldLod(in, cfg, [](const std::string& line) { std::println("{}", line); });
 					size_t built = 0, unchanged = 0, removed = 0;
 					for (const auto& [level, ls] : st.levels) {

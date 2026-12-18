@@ -38,7 +38,7 @@ std::string ringListPath(std::string_view world)
 }
 
 RingList writeRingList(const fs::path& out, const world::WorldModel& model, const world::Worldspace& world,
-	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation)
+	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation, std::string_view listName)
 {
 	RingList res;
 	struct Line {
@@ -68,7 +68,7 @@ RingList writeRingList(const fs::path& out, const world::WorldModel& model, cons
 		res.cells += i == 0 || lines[i].cell != lines[i - 1].cell;
 	}
 	res.refs = lines.size();
-	const fs::path file = out / ringListPath(world.editorId);
+	const fs::path file = out / ringListPath(listName.empty() ? std::string_view(world.editorId) : listName);
 	if (readText(file) == text)
 		return res;
 	replaceFile(file, text);

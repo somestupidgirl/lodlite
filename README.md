@@ -61,7 +61,7 @@ There are two files to install:
 - **Skyrim AE 1.6.1170 + MO2 only** (no SE 1.5.97, VR, or Vortex plugin yet).
 - **Dynamic LOD animations** (e.g. spinning windmill sails at LOD distance) are still work-in-progress; quest-stage switching and night-glow LOD are active.
 - **Occlusion (`TVDT`)** is not injected yet (parked unless performance testing shows a need).
-- **Seasons of Skyrim:** Seasonal LOD covers object and terrain LOD. The SKSE runtime (mid ring, stand-ins, dynamic LOD) still shows the default models in every season. Each season gets its own object atlas, and a cold build takes about one extra object LOD build per season. The plugin turns seasonal LOD on based on Tamriel's files, so Tamriel must be in each season's `Worldspaces`.
+- **Seasons of Skyrim:** Seasonal LOD covers object and terrain LOD, and the SKSE runtime's mid ring, stand-ins and dynamic LOD: each season with object LOD gets its own lists and stand-in models, and the runtime uses the current season's (worked out from `po3_SeasonsOfSkyrim.ini` and the in-game month, as the plugin does). After a change of season, cells already in the mid ring and loaded cells' stand-ins switch over as they reload. Each season gets its own object atlas, and a cold build takes about one extra object LOD build per season. The plugin turns seasonal LOD on based on Tamriel's files, so Tamriel must be in each season's `Worldspaces`.
 - **City LOD sheets without `TexGen Output`:** Far city sheets beyond `MidRing` fall back to `DynDOLOD Resources SE` textures rather than 3D-rendered TexGen sheets.
 
 ## Building From Source

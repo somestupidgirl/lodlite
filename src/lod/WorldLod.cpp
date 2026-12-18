@@ -288,8 +288,12 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 	for (const auto season : kSeasonSuffixes) {  // seasonal terrain, manifests, atlas states, tree atlases
 		const std::string s = seasonalName(world, season);
 		n += removeTerrainLod(out, world, season);
-		for (const std::string& f : {manifestPath(s), objectAtlasStatePath(s), treeAtlasPath(s), treeAtlasPath(s).substr(0, treeAtlasPath(s).size() - 4) + "_n.dds"})
+		for (const std::string& f : {manifestPath(s), objectAtlasStatePath(s), treeAtlasPath(s), treeAtlasPath(s).substr(0, treeAtlasPath(s).size() - 4) + "_n.dds",
+				 standInListPath(s)})
 			n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
+		removeTree(standInFolder(s));
+		n += removeRingList(out, s) ? 1 : 0;
+		n += removeDynamicList(out, s) ? 1 : 0;
 	}
 	const std::string prefix = w + ".";  // textures\lodlite\atlas\<world>.[<season>.]<page>[_n].dds
 	for (auto& e : fs::directory_iterator(pathBelow(out, "textures\\lodlite\\atlas"), ec)) {
@@ -331,8 +335,13 @@ size_t removeSeasonLod(const fs::path& out, std::string_view world, std::string_
 	for (auto& [k, e] : m.chunks)
 		n += fs::remove(pathBelow(out, objectChunkPath(world, k.level, k.x, k.y, season)), ec) ? 1 : 0;
 	for (const std::string& f : {manifestPath(name), treeListPath(world, season), objectAtlasStatePath(name), treeAtlasPath(name),
-			 treeAtlasPath(name).substr(0, treeAtlasPath(name).size() - 4) + "_n.dds"})
+			 treeAtlasPath(name).substr(0, treeAtlasPath(name).size() - 4) + "_n.dds", standInListPath(name)})
 		n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
+	// The season's lists for the SKSE plugin, and its stand-ins.
+	if (const auto r = fs::remove_all(pathBelow(out, standInFolder(name)), ec); r != static_cast<std::uintmax_t>(-1))
+		n += static_cast<size_t>(r);
+	n += removeRingList(out, name) ? 1 : 0;
+	n += removeDynamicList(out, name) ? 1 : 0;
 	const std::string prefix = lower(vfs::normalizePath(name)) + ".";  // textures\lodlite\atlas\<world>.<season>.<page>[_n].dds
 	for (auto& e : fs::directory_iterator(pathBelow(out, "textures\\lodlite\\atlas"), ec)) {
 		const std::string file = lower(e.path().filename().string());
@@ -351,9 +360,13 @@ bool worldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, 
 		return false;
 	if (!objectLodPresent(out, world, {}))
 		return false;
-	for (const auto& s : seasons)
+	for (const auto& s : seasons) {
 		if ((s.objects && !objectLodPresent(out, world, s.suffix)) || (s.terrain && !terrainLodPresent(out, world, s.suffix)))
 			return false;
+		const std::string name = seasonalName(world, s.suffix);  // a season with objects has its own lists
+		if (s.objects && !(standInListCurrent(out, name) && ringListCurrent(out, name, largeRefs) && dynamicListCurrent(out, name)))
+			return false;
+	}
 	return terrainLodPresent(out, world) && flatNormalTexturePresent(out) && pbrLodTexturesPresent(out) && texGenTexturesPresent(out) && standInListCurrent(out, world) && ringListCurrent(out, world, largeRefs) &&
 		dynamicListCurrent(out, world);
 }
@@ -514,7 +527,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	MeshCache meshes(*in.assets, &materials, &cfg.autoLod);
 	const CoverIndex covers(model, meshes);
 	std::optional<ParentLodStandIns> parentStandIns;
-	if (in.standIns && !seasonal && !merged.empty())
+	if (in.standIns && !merged.empty())
 		parentStandIns.emplace(model, world);
 	// File stamps, once per path: many refs share a LOD model.
 	std::mutex stampMutex;
@@ -550,6 +563,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		Fnv h;
 		h.add(kBuildVersion).add(j.key).add(cfg.rotation.order).add(cfg.rotation.sign).add(cfg.treeRules.minHeight);
 		h.add(in.texGen ? in.texGen->fingerprint() : 0);
+		if (seasonal && parentStandIns && j.key.level == 4)  // a season's level-4 chunks write its stand-ins (not before 2026-12-18)
+			h.add(uint32_t{0x5EA57A1D});
 		bool trees = false;
 		std::vector<std::pair<int, int>> clipCells;  // cells whose terrain can clip a part of this chunk
 		for (auto& [id, r, w] : *j.refs) {
@@ -729,10 +744,10 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 				standInTrees = appendBillboards(childShapes, childWorldTrees(st, world, *parentStandIns), *in.impostors, *atlas, style, cfg.treeRules).trees;
 			j.result.trees = j.trees + standInTrees > 0;
 		}
-		if (standIns)
-			j.standInCells = writeStandInModels(in.out, world->editorId, j.key.x, j.key.y, childShapes);
-		else if (j.key.level == 4 && !seasonal)  // the stand-ins are the default build's
-			removeStandInModels(in.out, world->editorId, j.key.x, j.key.y);
+		if (standIns)  // (a season's under its name: <world>.<season>)
+			j.standInCells = writeStandInModels(in.out, name, j.key.x, j.key.y, childShapes);
+		else if (j.key.level == 4)
+			removeStandInModels(in.out, name, j.key.x, j.key.y);
 		j.built = true;
 		j.refCount = st.refs;
 		j.clipped = st.clippedTriangles;
@@ -793,8 +808,8 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			std::error_code ec;
 			if (fs::remove(chunkFile(k), ec))
 				++stats.levels[k.level].removed;
-			if (k.level == 4 && !seasonal)
-				removeStandInModels(in.out, world->editorId, k.x, k.y);
+			if (k.level == 4)
+				removeStandInModels(in.out, name, k.x, k.y);
 		}
 	// Levels not built in this run keep their manifest lines. A line whose atlas slots did not live
 	// through this run (atlas reset, slot moved, freed by an older run), or whose billboards point into
@@ -822,26 +837,25 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		}
 		say(std::format("{}: ground-blend skirts left out of LOD: {} shapes in {} models: {}", world->editorId, shapes, skirts.size(), names));
 	}
-	if (seasonal) {  // the SKSE plugin's lists stay the default build's
-		stats.chunkSeconds = secondsSince(t) - stats.textureSeconds - stats.atlasSeconds;
-		stats.totalSeconds = secondsSince(tStart);
-		return stats;
-	}
+	// The SKSE plugin's lists. A season's go by its name (<world>.<season>), built from the season's
+	// swaps (the refs' bases are swapped while it builds); the plugin reads the current season's
+	// when they are there (runtime/src/lod/Season), else the default's.
 	// The cells the SKSE plugin gives a stand-in (the models are written with their chunks).
-	const StandInList standIns = writeStandInList(in.out, world->editorId);
+	const StandInList standIns = writeStandInList(in.out, name);
 	stats.standInListCells = standIns.cells;
 	stats.standInListWritten = standIns.written;
-	stats.standInPluginRemoved = removeStandInPlugin(in.out);
+	if (!seasonal)
+		stats.standInPluginRemoved = removeStandInPlugin(in.out);
 	// The refs the SKSE plugin draws in the large-ref grid, in place of their -LargeRef LOD.
 	if (cfg.largeRefs == LargeRefMode::Ring)
-		stats.ring = writeRingList(in.out, model, *world, ring, cfg.rotation);
+		stats.ring = writeRingList(in.out, model, *world, ring, cfg.rotation, name);
 	else
-		stats.ringListRemoved = removeRingList(in.out, world->editorId);
+		stats.ringListRemoved = removeRingList(in.out, name);
 	// Dynamic / animated / quest-switched / night-glow refs drawn by the SKSE plugin.
 	if (in.dynamicModels)
-		stats.dynamic = writeDynamicList(in.out, model, world->editorId, dynamicSel, cfg.rotation);
+		stats.dynamic = writeDynamicList(in.out, model, name, dynamicSel, cfg.rotation);
 	else
-		removeDynamicList(in.out, world->editorId);
+		removeDynamicList(in.out, name);
 	stats.chunkSeconds = secondsSince(t) - stats.textureSeconds - stats.atlasSeconds;
 	stats.totalSeconds = secondsSince(tStart);
 	return stats;

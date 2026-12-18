@@ -3,6 +3,7 @@
 #include "engine/Frame.h"
 #include "engine/LargeRefLod.h"
 #include "lod/CloneLoader.h"
+#include "lod/Season.h"
 
 #include <algorithm>
 #include <chrono>
@@ -41,6 +42,7 @@ namespace lodlite::lod
 		struct WorldList
 		{
 			bool read = false;
+			std::string name;  // the list's: the world's editor ID, or "<world>.<SUFFIX>" (Season)
 			std::unordered_map<std::uint64_t, std::vector<Entry>> cells;
 		};
 
@@ -226,12 +228,16 @@ namespace lodlite::lod
 				return it != cells_.end() && it->second.generation == a_gen;
 			}
 
+			// The world's list in the current season (Seasons of Skyrim: SeasonalListName), read again
+			// when the season changes. Cells already in the grid keep their copies until they leave it.
 			const WorldList& ListOf(RE::TESWorldSpace* a_world)
 			{
+				const char* id = a_world->GetFormEditorID();
+				const std::string name = SeasonalListName(id && *id ? std::string(id) : std::format("{:08X}", a_world->GetFormID()), "ring");
 				auto& list = lists_[a_world];
-				if (!list.read) {
-					const char* id = a_world->GetFormEditorID();
-					list = readList(id && *id ? id : std::format("{:08X}", a_world->GetFormID()));
+				if (!list.read || list.name != name) {
+					list = readList(name);
+					list.name = name;
 				}
 				return list;
 			}
