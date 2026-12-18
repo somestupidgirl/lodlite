@@ -261,6 +261,7 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets)
 {
 	DynamicSelection sel;
+	sel.assets = &assets;
 	const auto refs = worldRefs(&world, merged);
 	const ParentTwins twins(model, &world, refs);
 
@@ -497,10 +498,10 @@ namespace {
 }
 
 DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation, const vfs::AssetSource* assets)
+	const DynamicSelection& sel, const RotationConvention& rotation)
 {
 	DynamicStats st = sel.stats;
-	const auto copies = assets ? writeSphereNormalCopies(out, world, sel, *assets) : std::unordered_map<std::string, std::string>{};
+	const auto copies = sel.assets ? writeSphereNormalCopies(out, world, sel, *sel.assets) : std::unordered_map<std::string, std::string>{};
 	st.sphereNormalModels = copies.size();
 	auto listedModel = [&](const DynamicEntry& e) -> const std::string& {
 		if (!e.lodModel || copies.empty())

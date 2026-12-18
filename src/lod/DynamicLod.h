@@ -103,6 +103,7 @@ struct DynamicSelection {
 	std::vector<DynamicEntry> entries;
 	std::unordered_set<uint32_t> staticExclusions;  // alwaysPresent() refs promoted to dynamic (omit from BTO & MidRing)
 	DynamicStats stats;
+	const vfs::AssetSource* assets = nullptr;  // collectDynamicRefs': writeDynamicList reads the models it copies through it
 };
 
 DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world::Worldspace& world,
@@ -113,11 +114,11 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 std::string dynamicListPath(std::string_view world);
 
 // Writes `lodlite\<world>.dynamic` atomically (only when content changes).
-// With assets: a dynamic / glow LOD model with a shape named "spherenormals" (ShapeTokens) is listed
+// With sel.assets: a dynamic / glow LOD model with a shape named "spherenormals" (ShapeTokens) is listed
 // as a copy whose normals point from the model's centre (sphereNormalsCentre; nif::withSphereNormals),
 // meshes\lodlite\dynamic\<world>\<model>; copies no entry uses any more are deleted.
 DynamicStats writeDynamicList(const std::filesystem::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation, const vfs::AssetSource* assets = nullptr);
+	const DynamicSelection& sel, const RotationConvention& rotation);
 
 // Also deletes the world's spherenormals copies.
 bool removeDynamicList(const std::filesystem::path& out, std::string_view world);

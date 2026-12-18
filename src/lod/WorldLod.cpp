@@ -839,7 +839,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		stats.ringListRemoved = removeRingList(in.out, world->editorId);
 	// Dynamic / animated / quest-switched / night-glow refs drawn by the SKSE plugin.
 	if (in.dynamicModels)
-		stats.dynamic = writeDynamicList(in.out, model, world->editorId, dynamicSel, cfg.rotation, in.assets);
+		stats.dynamic = writeDynamicList(in.out, model, world->editorId, dynamicSel, cfg.rotation);
 	else
 		removeDynamicList(in.out, world->editorId);
 	stats.chunkSeconds = secondsSince(t) - stats.textureSeconds - stats.atlasSeconds;
