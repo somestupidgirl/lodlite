@@ -146,6 +146,8 @@ namespace {
 			m.emissive = {ls->emissiveColor.x, ls->emissiveColor.y, ls->emissiveColor.z};
 			m.emissiveMult = ls->emissiveMultiple;
 			m.glossiness = ls->glossiness;
+			m.softLighting = ls->softlighting;
+			m.rimPower = ls->rimlightPower;
 			m.specular = {ls->specularColor.x, ls->specularColor.y, ls->specularColor.z};
 			m.specularStrength = ls->specularStrength;
 			m.alpha = ls->alpha;

@@ -102,6 +102,29 @@ struct TreeBrightness {
 	float of(std::string_view shapeName) const;  // 1 for a shape with none of the names
 };
 
+// DynDOLOD's shape-name terms ("Shape Names" on its 3D tree LOD model help): case-blind substrings
+// of a LOD model's shape names, for any LOD model file in object LOD (generated models have none).
+// crown / trunk / flattrunk are TreeBrightness'; donothing and scalexy ("not used") change nothing.
+// A LOD model whose file name holds "passthru" (<tree>_<CRC32>passthru_lod.nif) is passthru in
+// every shape.
+//  passthru       keep the shape's shader: its flags (less those needing data a LOD shape lacks:
+//                 skinning, env / parallax / facegen / landscape maps, refraction, multi-layer),
+//                 slot 2 (glow / soft-light mask) and lighting effects; instead of lodlite's LOD flags
+//  noatlas        own texture, never the atlas
+//  usemipmaps     the texture's own mipmaps: lodlite paints atlas mips itself, so the part keeps its
+//                 own texture (DynDOLOD puts the source mips in the atlas)
+//  noreuv         UVs never moved by whole repeats to fit the atlas: outside 0..1, own texture
+//  fixednormals   normals not rotated with the reference (world normals)
+//  spherenormals  normals point away from the model's centre (bounds centre, at the model's base)
+struct ShapeTokens {
+	enum : uint8_t { PassThru = 1, NoAtlas = 2, UseMipmaps = 4, NoReuv = 8, FixedNormals = 16, SphereNormals = 32 };
+	static uint8_t of(std::string_view shapeName);
+	// PassThru when the file name holds "passthru": the bits every shape of the model has.
+	static uint8_t ofModel(std::string_view lodModelPath);
+};
+// The terms in any shape of a LOD model, with ofModel's: 0 for none (and for a model that cannot be read).
+uint8_t modelShapeTokens(const std::string& lodModelPath, MeshCache& meshes);
+
 // The LOD model a base uses at one level: a file-name match for its model, else for a model
 // an earlier plugin gave it (generators rename meshes, LOD models keep the original name),
 // else its MNAM (statics). Path as found: file-name matches start with meshes\\, MNAM does not.

@@ -25,6 +25,7 @@ struct Material {
 	std::array<float, 2> uvOffset{0, 0}, uvScale{1, 1};
 	std::array<float, 3> emissive{0, 0, 0}, specular{1, 1, 1};
 	float emissiveMult = 1, glossiness = 1, specularStrength = 1, alpha = 1;
+	float softLighting = 0.3f, rimPower = 2.0f;  // lighting effects 1 / 2 (kept by passthru LOD shapes)
 
 	// Identity for merging shapes that can share one draw.
 	std::string key() const;
