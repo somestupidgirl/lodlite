@@ -126,6 +126,13 @@ std::optional<std::vector<std::string>> terrainLodStructure(const std::vector<ui
 // in their bind pose. nullopt when it cannot be parsed.
 std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes);
 
+// A copy of a NIF in which the shapes named "spherenormals" (case-blind; visible, unskinned
+// BSTriShapes with normals) have normals pointing from 'centre' to each vertex. 'centre' is in model
+// space, as readMeshes gives positions. Tangents are recomputed and all else is kept (controllers,
+// shaders). nullopt when the NIF cannot be read or no shape changed. (DynDOLOD's spherenormals,
+// for dynamic LOD models, which the runtime draws as shipped.)
+std::optional<std::vector<uint8_t>> withSphereNormals(const std::vector<uint8_t>& bytes, const std::array<float, 3>& centre);
+
 // Structure of an object-LOD chunk (.bto) as written: root, the node above each shape, shape
 // type, shader, segments. For checks of a build's output (lodlite_cli outstats), not for drawing.
 struct ObjectLodShapeInfo {

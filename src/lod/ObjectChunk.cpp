@@ -459,6 +459,16 @@ uint8_t ShapeTokens::ofModel(std::string_view lodModelPath)
 	return lower(lodModelPath.substr(slash == std::string_view::npos ? 0 : slash + 1)).find("passthru") != std::string::npos ? PassThru : 0;
 }
 
+std::array<float, 3> sphereNormalsCentre(const std::vector<nif::Mesh>& parts)
+{
+	std::array<float, 3> lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+	for (const auto& p : parts)
+		for (const auto& v : p.positions)
+			for (int c = 0; c < 3; ++c)
+				lo[c] = std::min(lo[c], v[c]), hi[c] = std::max(hi[c], v[c]);
+	return lo[0] <= hi[0] ? std::array<float, 3>{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]} : std::array<float, 3>{};
+}
+
 uint8_t modelShapeTokens(const std::string& lodModelPath, MeshCache& meshes)
 {
 	uint8_t t = ShapeTokens::ofModel(lodModelPath);
@@ -735,14 +745,8 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 		// spherenormals: normals from the model's centre (bounds centre, at its base), found once per ref.
 		std::optional<std::array<float, 3>> sphereCentre;
 		auto centreOf = [&] {
-			if (!sphereCentre) {
-				std::array<float, 3> lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
-				for (const auto& p : *parts)
-					for (const auto& v : p.positions)
-						for (int c = 0; c < 3; ++c)
-							lo[c] = std::min(lo[c], v[c]), hi[c] = std::max(hi[c], v[c]);
-				sphereCentre = lo[0] <= hi[0] ? std::array<float, 3>{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]} : std::array<float, 3>{};
-			}
+			if (!sphereCentre)
+				sphereCentre = sphereNormalsCentre(*parts);
 			return *sphereCentre;
 		};
 		for (auto& m : *parts) {

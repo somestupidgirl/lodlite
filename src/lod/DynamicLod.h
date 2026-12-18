@@ -85,6 +85,7 @@ struct DynamicEntry {
 	float maxDist = 40960.0f;
 	std::string model;  // meshes-relative (no leading "meshes\"), what BSModelDB::Demand takes
 	const world::Placement* ref = nullptr;
+	bool lodModel = false;  // model is a dynamic / glow LOD model (not the full model): shape-name terms apply
 };
 
 struct DynamicStats {
@@ -94,6 +95,7 @@ struct DynamicStats {
 	size_t nightGlow = 0;
 	size_t excludedFromStatic = 0;
 	size_t unnamed = 0;
+	size_t sphereNormalModels = 0;  // dynamic LOD models listed as their spherenormals copy
 	bool written = false;
 };
 
@@ -111,10 +113,15 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 std::string dynamicListPath(std::string_view world);
 
 // Writes `lodlite\<world>.dynamic` atomically (only when content changes).
+// With assets: a dynamic / glow LOD model with a shape named "spherenormals" (ShapeTokens) is listed
+// as a copy whose normals point from the model's centre (sphereNormalsCentre; nif::withSphereNormals),
+// meshes\lodlite\dynamic\<world>\<model>; copies no entry uses any more are deleted.
 DynamicStats writeDynamicList(const std::filesystem::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation);
+	const DynamicSelection& sel, const RotationConvention& rotation, const vfs::AssetSource* assets = nullptr);
 
+// Also deletes the world's spherenormals copies.
 bool removeDynamicList(const std::filesystem::path& out, std::string_view world);
+// The list is there, and so is every copy it names.
 bool dynamicListCurrent(const std::filesystem::path& out, std::string_view world);
 
 }

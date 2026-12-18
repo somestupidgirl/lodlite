@@ -122,6 +122,10 @@ struct ShapeTokens {
 	// PassThru when the file name holds "passthru": the bits every shape of the model has.
 	static uint8_t ofModel(std::string_view lodModelPath);
 };
+// The point spherenormals normals point away from: XY centre of the bounds of all the model's parts,
+// at their lowest Z (model space); 0,0,0 for a model with no vertices.
+std::array<float, 3> sphereNormalsCentre(const std::vector<nif::Mesh>& parts);
+
 // The terms in any shape of a LOD model, with ofModel's: 0 for none (and for a model that cannot be read).
 uint8_t modelShapeTokens(const std::string& lodModelPath, MeshCache& meshes);
 

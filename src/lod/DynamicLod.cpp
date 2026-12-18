@@ -8,6 +8,8 @@
 #include <cmath>
 #include <format>
 #include <regex>
+#include <set>
+#include <span>
 #include <tuple>
 #include <zlib.h>
 
@@ -317,6 +319,7 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 			g.flags = stateFlags | DynamicFlag::NightGlow;
 			g.maxDist = kDistGlow;
 			g.model = *glowLod;
+			g.lodModel = true;
 			g.ref = &r;
 			sel.entries.push_back(std::move(g));
 			++sel.stats.nightGlow;
@@ -349,7 +352,7 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 			e.parentId = r.rootEnableParent;
 			e.flags = stateFlags | DynamicFlag::Switchable;
 			if (dynLod) {
-				e.model = *dynLod;
+				e.model = *dynLod, e.lodModel = true;
 				const auto dynInfo = dynamicModels.inspect(*dynLod, assets);
 				if (dynInfo.animated)
 					e.flags |= DynamicFlag::Animated;
@@ -390,7 +393,7 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 			e.baseId = r.base;
 			e.flags = (isChildWorld ? DynamicFlag::ChildWorld : 0u) |
 				(dynInfo.animated ? DynamicFlag::Animated : 0u);
-			e.model = *dynLod;
+			e.model = *dynLod, e.lodModel = true;
 			e.maxDist = distanceFor(base.model, size, false);
 			e.ref = &r;
 			sel.entries.push_back(std::move(e));
@@ -445,10 +448,66 @@ std::string dynamicListPath(std::string_view world)
 	return std::format("lodlite\\{}.dynamic", vfs::normalizePath(world));
 }
 
+namespace {
+	// meshes-relative folder of a world's spherenormals copies.
+	std::string sphereCopyFolder(std::string_view world) { return std::format("lodlite\\dynamic\\{}", vfs::normalizePath(world)); }
+
+	// The spherenormals copies the entries need, written when changed (model, lower-case -> copy,
+	// meshes-relative); the folder's other files are deleted.
+	std::unordered_map<std::string, std::string> writeSphereNormalCopies(const fs::path& out, std::string_view world, const DynamicSelection& sel,
+		const vfs::AssetSource& assets)
+	{
+		std::unordered_map<std::string, std::string> copies;
+		std::unordered_set<std::string> seen;
+		std::set<fs::path> keep;
+		for (const auto& e : sel.entries) {
+			const std::string model = lower(e.model);
+			if (!e.lodModel || !seen.insert(model).second)
+				continue;
+			const auto bytes = assets.read("meshes\\" + model);
+			if (!bytes)
+				continue;
+			const auto parts = nif::readMeshes(*bytes);
+			if (!parts || std::ranges::none_of(*parts, [](const nif::Mesh& m) { return (ShapeTokens::of(m.name) & ShapeTokens::SphereNormals) != 0; }))
+				continue;
+			const auto copy = nif::withSphereNormals(*bytes, sphereNormalsCentre(*parts));
+			if (!copy)
+				continue;
+			std::string rel = std::format("{}\\{}", sphereCopyFolder(world), model);
+			const fs::path file = pathBelow(out, "meshes\\" + rel);
+			if (readBytes(file) != *copy)
+				replaceFile(file, std::span<const uint8_t>(*copy));
+			keep.insert(file.lexically_normal());
+			copies.emplace(model, std::move(rel));
+		}
+		std::error_code ec;
+		const fs::path folder = pathBelow(out, "meshes\\" + sphereCopyFolder(world));
+		std::vector<fs::path> files, dirs;
+		for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+			(it->is_directory(ec) ? dirs : files).push_back(it->path());
+		for (const auto& f : files)
+			if (!keep.contains(f.lexically_normal()))
+				fs::remove(f, ec);
+		std::ranges::sort(dirs, std::greater{}, [](const fs::path& d) { return d.native().size(); });  // deepest first
+		for (const auto& d : dirs)
+			fs::remove(d, ec);  // only when empty
+		fs::remove(folder, ec);
+		return copies;
+	}
+}
+
 DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& model, std::string_view world,
-	const DynamicSelection& sel, const RotationConvention& rotation)
+	const DynamicSelection& sel, const RotationConvention& rotation, const vfs::AssetSource* assets)
 {
 	DynamicStats st = sel.stats;
+	const auto copies = assets ? writeSphereNormalCopies(out, world, sel, *assets) : std::unordered_map<std::string, std::string>{};
+	st.sphereNormalModels = copies.size();
+	auto listedModel = [&](const DynamicEntry& e) -> const std::string& {
+		if (!e.lodModel || copies.empty())
+			return e.model;
+		const auto it = copies.find(lower(e.model));
+		return it == copies.end() ? e.model : it->second;
+	};
 	struct Line {
 		std::array<int, 2> cell;
 		uint64_t key;
@@ -477,7 +536,7 @@ DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& mode
 		lines.push_back({c, model.formKeys.of(e.refId), e.flags,
 			std::format("{}\t{:06X}\t{}\t{:06X}\t{}\t{:06X}\t{}\t{:.0f}\t{}\t{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
 				refKey->plugin, refKey->local, baseKey->plugin, baseKey->local, parentPlugin, parentLocal,
-				e.flags, e.maxDist, e.model,
+				e.flags, e.maxDist, listedModel(e),
 				c[0], c[1], e.ref->pos[0], e.ref->pos[1], e.ref->pos[2],
 				m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2], e.ref->scale)});
 	}
@@ -498,13 +557,32 @@ DynamicStats writeDynamicList(const fs::path& out, const world::WorldModel& mode
 bool removeDynamicList(const fs::path& out, std::string_view world)
 {
 	std::error_code ec;
+	fs::remove_all(pathBelow(out, "meshes\\" + sphereCopyFolder(world)), ec);
 	return fs::remove(pathBelow(out, dynamicListPath(world)), ec);
 }
 
 bool dynamicListCurrent(const fs::path& out, std::string_view world)
 {
+	const std::string text = readText(pathBelow(out, dynamicListPath(world)));
+	if (text.empty())
+		return false;
+	// The model is the 9th tab-separated field; lodlite's own (spherenormals copies) must be on disk.
 	std::error_code ec;
-	return fs::exists(pathBelow(out, dynamicListPath(world)), ec);
+	size_t start = text.find('\n');  // after the header
+	while (start != std::string::npos && start + 1 < text.size()) {
+		const size_t end = text.find('\n', start + 1);
+		const std::string_view line(text.data() + start + 1, (end == std::string::npos ? text.size() : end) - start - 1);
+		std::vector<std::string_view> fields;
+		for (size_t f = 0; f <= line.size();) {
+			const size_t t = std::min(line.find('\t', f), line.size());
+			fields.push_back(line.substr(f, t - f));
+			f = t + 1;
+		}
+		if (fields.size() > 8 && fields[8].starts_with("lodlite\\") && !fs::exists(pathBelow(out, std::format("meshes\\{}", fields[8])), ec))
+			return false;
+		start = end;
+	}
+	return true;
 }
 
 }
