@@ -28,6 +28,7 @@ lodlite automatically builds object, tree, and terrain LOD directly from your ac
 - **Mod Organizer 2** (MO2 2.5+).
 - **Recommended:** **LOD Refresh Bug Fix** (`SkyrimLODFixes.dll`) — fixes vanilla engine LOD manager cleanup on fast-travel/worldspace changes and a tree-LOD culling race crash.
 - **Recommended asset packs (keep enabled):** `DynDOLOD Resources SE` and any static `_lod` mesh packs your modlist uses (`Far Object LOD Improvement Project`, `ERM`, `Mountain LOD Helper`, etc.). These are input mesh libraries, not tool outputs.
+- **Terrain LOD beyond the map border:** keep Sheson's `SSE Terrain Tamriel` (or `SSE Terrain Tamriel Extend`) mod enabled in MO2's left pane. Its plugin can stay **unticked**, as with xLODGen: lodlite then reads it for terrain LOD only, and the game never loads it. Ticked, it is read like any plugin.
 
 ## Installation
 

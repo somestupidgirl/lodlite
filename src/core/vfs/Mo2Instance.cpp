@@ -55,6 +55,18 @@ namespace {
 
 	// Plugins the game loads without a plugins.txt entry.
 	constexpr const char* kImplicit[] = {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"};
+	// Terrain LOD generation plugins (Sheson), preferred first: Extend has the plain one's cells and more.
+	constexpr const char* kTerrainOnly[] = {"SSE-Terrain-Tamriel-Extend.esm", "SSE-Terrain-Tamriel.esm"};
+
+	// Lower-case names of the plugins plugins.txt marks active ('*').
+	std::unordered_set<std::string> activePluginNames(const fs::path& pluginsTxt)
+	{
+		std::unordered_set<std::string> enabled;
+		for (auto& line : readLines(pluginsTxt))
+			if (line.starts_with('*'))
+				enabled.insert(lower(std::string_view(line).substr(1)));
+		return enabled;
+	}
 
 }
 
@@ -211,12 +223,26 @@ std::optional<fs::path> Mo2Instance::resolve(const fs::path& relative) const
 	return std::nullopt;
 }
 
+std::span<const char* const> Mo2Instance::implicitPlugins()
+{
+	return kImplicit;
+}
+
+std::optional<std::pair<std::string, fs::path>> Mo2Instance::terrainOnlyPlugin() const
+{
+	const auto enabled = activePluginNames(profileDir_ / "plugins.txt");
+	for (auto name : kTerrainOnly)
+		if (enabled.contains(lower(name)))
+			return std::nullopt;
+	for (auto name : kTerrainOnly)
+		if (auto p = resolve(u8path(name)))
+			return std::pair{std::string(name), *p};
+	return std::nullopt;
+}
+
 std::vector<std::pair<std::string, fs::path>> Mo2Instance::plugins(std::vector<std::string>* problems) const
 {
-	std::unordered_set<std::string> enabled;
-	for (auto& line : readLines(profileDir_ / "plugins.txt"))
-		if (line.starts_with('*'))
-			enabled.insert(lower(std::string_view(line).substr(1)));
+	const auto enabled = activePluginNames(profileDir_ / "plugins.txt");
 
 	std::vector<std::string> order;
 	std::unordered_set<std::string> seen;

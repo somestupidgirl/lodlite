@@ -30,6 +30,11 @@ struct WorldInputs {
 	WorldInputs& operator=(const WorldInputs&) = delete;
 };
 
+// Adds mo2's inactive terrain LOD generation plugin (Mo2Instance::terrainOnlyPlugin) to lo for the
+// terrain readers alone, after the official masters (where xLODGen users load it); its name, or
+// empty when there is none.
+std::string addTerrainOnlyPlugin(esp::LoadOrder& lo, const vfs::Mo2Instance& mo2, std::vector<std::string>* problems);
+
 // False after "worldspace W not found" when --world is not in the load order.
 bool hasWorld(const WorldInputs& in, const Args& a);
 
