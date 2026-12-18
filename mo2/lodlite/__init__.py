@@ -97,9 +97,9 @@ class Lodlite(mobase.IPluginTool):
                 "Ultra tree LOD: trees with a 3D tree LOD model (<tree>_<CRC32>passthru_lod.nif, from tree LOD packs) draw it in the nearest LOD level (4) instead of a billboard; costs GPU time",
                 False,
             ),
-            mobase.PluginSetting("crown_brightness", "Tree LOD models: factor on the vertex colours of crown shapes (DynDOLOD's CrownBrightness; 1.0 = unchanged, 0 to 4)", 1.0),
-            mobase.PluginSetting("trunk_brightness", "Tree LOD models: factor on the vertex colours of trunk shapes (DynDOLOD's TrunkBrightness; 1.0 = unchanged, 0 to 4)", 1.0),
-            mobase.PluginSetting("flat_trunk_brightness", "Tree LOD models: factor on the vertex colours of hybrid models' flat trunk shapes (DynDOLOD's FlatTrunkBrightness; 1.0 = unchanged, 0 to 4)", 1.0),
+            mobase.PluginSetting("crown_brightness", "Tree LOD models: factor on the vertex colours of crown shapes (DynDOLOD's CrownBrightness; 1.0 = unchanged, 0 to 4)", "1.0"),
+            mobase.PluginSetting("trunk_brightness", "Tree LOD models: factor on the vertex colours of trunk shapes (DynDOLOD's TrunkBrightness; 1.0 = unchanged, 0 to 4)", "1.0"),
+            mobase.PluginSetting("flat_trunk_brightness", "Tree LOD models: factor on the vertex colours of hybrid models' flat trunk shapes (DynDOLOD's FlatTrunkBrightness; 1.0 = unchanged, 0 to 4)", "1.0"),
             mobase.PluginSetting(
                 "terrain_vertex_colors",
                 "Bake landscape vertex colors (LAND VCLR) into terrain LOD textures (disable if a mod or shader disables landscape vertex colors in game)",
@@ -124,6 +124,7 @@ class Lodlite(mobase.IPluginTool):
         return default if val is None else bool(val)
 
     def _float_setting(self, key: str, default: float = 1.0) -> float:
+        # Stored as text: MO2's PluginSetting takes no float default ("failed to initialize plugin").
         val = self._setting(key)
         try:
             f = float(val)
