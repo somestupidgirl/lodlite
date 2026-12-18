@@ -252,6 +252,8 @@ namespace {
 		std::println("{}: chunks {:.1f} s on {} threads; buildWorldLod {:.1f} s; run total {:.1f} s", world, st.chunkSeconds, st.threads, st.totalSeconds,
 			secondsSince(t0));
 
+			if (p.impostors)
+				p.impostors->release();  // the next pass reloads what it uses from the tree cache files, so a run does not hold every tree it met
 			std::optional<world::TerrainLayers> layers;
 			buildTerrain(world, worldId, terrain, settings, layers);
 			buildSeasons(world, worldId, in, terrain, settings, layers);
@@ -334,6 +336,8 @@ namespace {
 					lod::WorldLodInputs in = base;
 					in.season = s->suffix;
 					const auto st = lod::buildWorldLod(in, cfg, [](const std::string& line) { std::println("{}", line); });
+					if (p.impostors)
+						p.impostors->release();  // as after the default pass: each season meets its own trees
 					size_t built = 0, unchanged = 0, removed = 0;
 					for (const auto& [level, ls] : st.levels) {
 						built += ls.built;
