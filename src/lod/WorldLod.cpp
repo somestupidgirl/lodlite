@@ -558,7 +558,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base)));
 			for (const auto& m : base.earlierModels)
 				h.str(m);
-			if (auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod, cfg.ultraTreesAt(j.key.level))) {
+			if (auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod, cfg.ultraTreesAt(j.key.level), cfg.treeRules.minHeight)) {
 				if (cfg.treeBrightness.any() && (base.kind == world::BaseKind::Tree || std::string_view(c->source) == "3D tree LOD"))  // a tree LOD model's crown / trunk colours
 					h.add(cfg.treeBrightness.crown).add(cfg.treeBrightness.trunk).add(cfg.treeBrightness.flatTrunk);
 				const std::string path = meshesPath(c->path);
@@ -613,6 +613,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.autoLod = &cfg.autoLod;
 		req.dynamicRefs = dynExcl;
 		req.ultraTrees = cfg.ultraTreesAt(j.key.level);
+		req.tree3dMinHeight = cfg.treeRules.minHeight;
 		req.treeBrightness = cfg.treeBrightness;
 		return req;
 	};

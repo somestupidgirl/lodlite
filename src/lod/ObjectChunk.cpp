@@ -468,6 +468,18 @@ uint8_t modelShapeTokens(const std::string& lodModelPath, MeshCache& meshes)
 	return t;
 }
 
+std::optional<float> modelTop(const std::string& meshPath, MeshCache& meshes)
+{
+	const auto* parts = meshes.get(meshPath);
+	if (!parts)
+		return std::nullopt;
+	std::optional<float> top;
+	for (const auto& m : *parts)
+		for (const auto& v : m.positions)
+			top = top ? std::max(*top, v[2]) : v[2];
+	return top;
+}
+
 float TreeBrightness::of(std::string_view shapeName) const
 {
 	const std::string n = lower(shapeName);
@@ -481,7 +493,7 @@ float TreeBrightness::of(std::string_view shapeName) const
 }
 
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d)
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d, float tree3dMinHeight)
 {
 	const int li = lodLevelIndex(level);
 	if (tree3d && lodModels && (base.kind == world::BaseKind::Tree || base.kind == world::BaseKind::Static)) {
@@ -495,7 +507,15 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 				return t.empty() || assets.stamp(texturesPath(t)) != 0;
 			});
 		};
-		if (model && texturesThere(*model))
+		auto tallEnough = [&](const std::string& path) {
+			if (tree3dMinHeight <= 0)
+				return true;
+			auto top = base.model.empty() ? std::nullopt : modelTop(meshesPath(base.model), meshes);
+			if (!top)
+				top = modelTop(path, meshes);
+			return top && *top * scale >= tree3dMinHeight;
+		};
+		if (model && tallEnough(*model) && texturesThere(*model))
 			return LodModelChoice{*model, "3D tree LOD"};
 	}
 	auto choice = chooseLodModel(base, li, lodModels, assets);
@@ -572,7 +592,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	const bool large = world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
 	RefOutcome o{id, r, &base, world, K::Built, large};
 	bool generated = false;
-	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, req.ultraTrees)) {
+	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, req.ultraTrees, req.tree3dMinHeight)) {
 		o.model = std::move(c->path);
 		o.source = c->source;
 		generated = c->generated;

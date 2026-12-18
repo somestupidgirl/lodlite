@@ -153,9 +153,15 @@ bool isRockClutter(const world::BaseObject& base);
 // hash needs no model read). The chunk builder and the chunk input hash both use it.
 // tree3d (ultra tree LOD at this level): trees and tree statics take their 3D tree LOD model
 // (LodModelIndex::findTree3d) before anything else, when every texture it names exists (hybrid
-// models name TexGen's trunk billboards; without them the tree stays a billboard).
+// models name TexGen's trunk billboards; without them the tree stays a billboard), and when the
+// tree is at least tree3dMinHeight tall: the full model's height above its origin x scale, as
+// billboards measure it (TreeLodRules::minHeight; the 3D model's when the full one cannot be read).
+// A shorter tree falls through to the other rules, so it gets no tree LOD, like a short billboard.
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr, bool tree3d = false);
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr, bool tree3d = false, float tree3dMinHeight = 0);
+
+// A model's top: the highest Z of its parts in model space (nullopt when it cannot be read or is empty).
+std::optional<float> modelTop(const std::string& meshPath, MeshCache& meshes);
 
 // Every ref of a world and its merged child worlds, sorted by FormID.
 std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged);
@@ -230,6 +236,7 @@ struct ChunkRequest {
 	// Ultra tree LOD at this chunk's level: trees with a 3D tree LOD model draw it instead of a
 	// billboard (refLodModel tree3d).
 	bool ultraTrees = false;
+	float tree3dMinHeight = 300;  // TreeLodRules::minHeight for those 3D trees (refLodModel)
 	// Vertex colour factors for the crown / trunk parts of tree LOD models.
 	TreeBrightness treeBrightness;
 };

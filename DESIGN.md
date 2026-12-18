@@ -61,7 +61,8 @@ DynDOLOD's "ultra" tree LOD puts tree LOD into object LOD. lodlite already does 
   - `spherenormals`: each normal points from the model's centre (XY centre of the bounds of all its shapes, at their lowest Z: DynDOLOD says "a center point" of the model, "below" a billboard) to the vertex; replaced, not blended. With `fixednormals` too, that direction is not rotated either.
   - `donothing`, `scalexy` ("not used" in DynDOLOD): no effect. crown / trunk / flattrunk: brightness, above.
   - Generated (AutoLod) models are left out: their shape names come from full models, which were not named for LOD. Chunk hashes add a model's terms only when it has any (kInputsVersion 8 runs the chunk check once), so only chunks with such models rebuild.
-- **Not done:** the TreeLodRules min height for 3D trees; terms in stand-in, mid-ring and dynamic LOD models.
+- **Min height:** a 3D tree LOD model is used only for a tree at least `TreeLodRules::minHeight` (300 units) tall, measured as billboards measure it: the full model's top above its origin x the ref's scale (the 3D model's top when the full model cannot be read). A shorter tree falls through to the other LOD model rules, and with none it gets no tree LOD, as a short billboard tree does. The chunk hash already covers minHeight and the full model's stamp.
+- **Not done:** terms in stand-in, mid-ring and dynamic LOD models.
 
 ## Octahedral impostors (started 2026-11-29)
 Replace the two crossed tree cards (and later isolated mid-size objects at L8/L16) with one camera-facing quad that blends three pre-rendered views. lodlite bakes; our Community Shaders fork draws.
