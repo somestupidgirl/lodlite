@@ -63,7 +63,9 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	constexpr uint64_t kInputsVersion = 11;
+	// 12: upstream 11 with the ultra-trees changes (9: spherenormals copies of dynamic LOD models;
+	// 8: DynDOLOD shape-name terms (ShapeTokens) on LOD models, chunk hash covers a model's terms)
+	constexpr uint64_t kInputsVersion = 12;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -293,6 +295,13 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 		h.add(cfg.largeRefs).add(cfg.autoLod.key()).add(cfg.lodPickFit);
 		h.add(cfg.atlas.enabled).add(cfg.atlas.page).add(cfg.atlas.maxLodTile).add(cfg.atlas.maxFullTile).add(cfg.atlas.minTile);
 		h.add(choices.terrain != nullptr);
+		if (!cfg.ultraTreeLevels.empty()) {  // only when on: keys of builds without ultra trees stay as they were
+			h.add(uint32_t{0x0172EE5});
+			for (int l : cfg.ultraTreeLevels)
+				h.add(l);
+		}
+		if (cfg.treeBrightness.any())  // only when set, as above
+			h.add(uint32_t{0x0B1C3E5}).add(cfg.treeBrightness.crown).add(cfg.treeBrightness.trunk).add(cfg.treeBrightness.flatTrunk);
 		parts.options = h.h;
 	}
 	return parts;
@@ -771,13 +780,18 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			h.add(base.kind).str(base.model).str(base.lod[levelIdx]).add(static_cast<int>(covers.of(base)));
 			for (const auto& m : base.earlierModels)
 				h.str(m);
-			auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod);
+			auto c = refLodModel(base, r->scale, j.key.level, in.lodModels, *in.assets, meshes, &cfg.autoLod, cfg.ultraTreesAt(j.key.level), cfg.treeRules.minHeight);
 			if (c && !c->generated && base.kind == world::BaseKind::Tree && !base.model.empty() &&
 				meshes.hasMissingDiffuse(c->path, base.model, textureSwaps(model, base)))
 				c.reset();
 			if (c) {
+				if (cfg.treeBrightness.any() && (base.kind == world::BaseKind::Tree || std::string_view(c->source) == "3D tree LOD"))  // a tree LOD model's crown / trunk colours
+					h.add(cfg.treeBrightness.crown).add(cfg.treeBrightness.trunk).add(cfg.treeBrightness.flatTrunk);
 				const std::string path = meshesPath(c->path);
 				h.str(path).add(stampOf(path)).add(dressInputsOf(c->path));
+				if (!c->generated)  // its shape-name terms (none: hashed as before)
+					if (const uint8_t t = modelShapeTokens(c->path, meshes))
+						h.add(uint32_t{0x5A9E70C}).add(t);
 				if (c->generated)  // simplified with these settings (budgets, errors)
 					h.add(autoLodKey);
 				if (in.terrain && w == world)  // clipped against the terrain wherever its parts reach
@@ -824,6 +838,9 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.largeRefs = &large;
 		req.autoLod = &cfg.autoLod;
 		req.dynamicRefs = dynExcl;
+		req.ultraTrees = cfg.ultraTreesAt(j.key.level);
+		req.tree3dMinHeight = cfg.treeRules.minHeight;
+		req.treeBrightness = cfg.treeBrightness;
 		return req;
 	};
 	stats.threads = threadCount(cfg.threads);

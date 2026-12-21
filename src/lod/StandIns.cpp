@@ -84,6 +84,16 @@ bool ParentLodStandIns::contains(const world::Placement& ref, const world::BaseO
 	return std::any_of(flo, fhi, [&](auto& e) { return dist2(*e.second, ref) < 32.0f * 32.0f; });
 }
 
+namespace {
+	// Slot 2 and the lighting effects (passthru shapes, tree billboards), so a stand-in draws as the chunk does.
+	void copyLighting(nif::LodShape& s, const nif::LodShape& src)
+	{
+		s.glow = src.glow;
+		s.softLighting = src.softLighting;
+		s.rimPower = src.rimPower;
+	}
+}
+
 std::vector<nif::LodShape> childWorldGeometry(const std::vector<nif::LodShape>& chunk, const ChunkStats& stats,
 	const world::Worldspace* parent, const ParentLodStandIns& parentStandIns)
 {
@@ -114,6 +124,7 @@ std::vector<nif::LodShape> childWorldGeometry(const std::vector<nif::LodShape>& 
 		s.noSpecular = src.noSpecular;
 		s.flags1 = src.flags1;
 		s.flags2 = src.flags2;
+		copyLighting(s, src);
 		for (size_t v = 0; v < keep.size(); ++v)
 			if (keep[v] == 0) {
 				keep[v] = static_cast<int32_t>(s.positions.size());
@@ -185,6 +196,7 @@ size_t writeStandInModels(const fs::path& out, std::string_view world, int cx, i
 				s.normal = src.normal;
 				s.flags1 = src.flags1;
 				s.flags2 = src.flags2;
+				copyLighting(s, src);
 				remap.assign(src.positions.size(), -1);
 			}
 			std::array<uint32_t, 3> tri;

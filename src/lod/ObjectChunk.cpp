@@ -12,6 +12,7 @@
 #include <cfloat>
 #include <charconv>
 #include <cmath>
+#include <utility>
 #include <format>
 #include <unordered_map>
 
@@ -25,6 +26,15 @@ namespace {
 	constexpr uint32_t kObjFlags2 = 0x00000025;   // ZBuffer_Write | LOD_Objects | Vertex_Colors
 	constexpr uint32_t kPassFlags1 = 0x80000000;  // ZBuffer_Test
 	constexpr uint32_t kPassFlags2 = 0x00000021;  // ZBuffer_Write | Vertex_Colors
+	// passthru shapes (ShapeTokens) keep their own flags less those needing data a LOD shape does not
+	// carry. SLSF1: Skinned, Temp_Refraction, Environment_Mapping, Facegen_Detail_Map, Parallax,
+	// Model_Space_Normals, Landscape, Refraction, Fire_Refraction, Eye_Environment_Mapping,
+	// FaceGen_RGB_Tint, Multiple_Textures, Parallax_Occlusion. SLSF2: LOD_Landscape,
+	// Multi_Index_Snow, Wireframe, Weapon_Blood, Cloud_LOD (and Glow_Map without a slot 2 texture).
+	constexpr uint32_t kPassthruDrop1 = 0x00000002 | 0x00000004 | 0x00000080 | 0x00000400 | 0x00000800 | 0x00001000 | 0x00004000 | 0x00008000 |
+		0x00010000 | 0x00020000 | 0x00200000 | 0x01000000 | 0x10000000;
+	constexpr uint32_t kPassthruDrop2 = 0x00000002 | 0x00000200 | 0x00010000 | 0x00020000 | 0x00100000;
+	constexpr uint32_t kGlowMap2 = 0x00000040;
 
 	Mat3 mul(const Mat3& a, const Mat3& b)
 	{
@@ -497,6 +507,69 @@ bool MeshCache::isLoadableTexture(const std::string& path)
 	return ddsLoadable_.try_emplace(key, ok).first->second;
 }
 
+uint8_t ShapeTokens::of(std::string_view shapeName)
+{
+	const std::string n = lower(shapeName);
+	auto has = [&](std::string_view t) { return n.find(t) != std::string::npos; };
+	uint8_t t = 0;
+	if (has("passthru")) t |= PassThru;
+	if (has("noatlas")) t |= NoAtlas;
+	if (has("usemipmaps")) t |= UseMipmaps;
+	if (has("noreuv")) t |= NoReuv;
+	if (has("fixednormals")) t |= FixedNormals;
+	if (has("spherenormals")) t |= SphereNormals;
+	return t;
+}
+
+uint8_t ShapeTokens::ofModel(std::string_view lodModelPath)
+{
+	const size_t slash = lodModelPath.find_last_of("\\/");
+	return lower(lodModelPath.substr(slash == std::string_view::npos ? 0 : slash + 1)).find("passthru") != std::string::npos ? PassThru : 0;
+}
+
+std::array<float, 3> sphereNormalsCentre(const std::vector<nif::Mesh>& parts)
+{
+	std::array<float, 3> lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+	for (const auto& p : parts)
+		for (const auto& v : p.positions)
+			for (int c = 0; c < 3; ++c)
+				lo[c] = std::min(lo[c], v[c]), hi[c] = std::max(hi[c], v[c]);
+	return lo[0] <= hi[0] ? std::array<float, 3>{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]} : std::array<float, 3>{};
+}
+
+uint8_t modelShapeTokens(const std::string& lodModelPath, MeshCache& meshes)
+{
+	uint8_t t = ShapeTokens::ofModel(lodModelPath);
+	if (const auto* parts = meshes.get(lodModelPath))
+		for (const auto& m : *parts)
+			t |= ShapeTokens::of(m.name);
+	return t;
+}
+
+std::optional<float> modelTop(const std::string& meshPath, MeshCache& meshes)
+{
+	const auto* parts = meshes.get(meshPath);
+	if (!parts)
+		return std::nullopt;
+	std::optional<float> top;
+	for (const auto& m : *parts)
+		for (const auto& v : m.positions)
+			top = top ? std::max(*top, v[2]) : v[2];
+	return top;
+}
+
+float TreeBrightness::of(std::string_view shapeName) const
+{
+	const std::string n = lower(shapeName);
+	if (n.find("flattrunk") != std::string::npos)
+		return flatTrunk;
+	if (n.find("trunk") != std::string::npos)
+		return trunk;
+	if (n.find("crown") != std::string::npos)
+		return crown;
+	return 1.0f;
+}
+
 bool MeshCache::hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
 {
 	const auto* parts = dressed(path, fullModel, swaps);
@@ -513,9 +586,31 @@ bool MeshCache::hasMissingDiffuse(const std::string& path, const std::string& fu
 }
 
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod)
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d, float tree3dMinHeight)
 {
 	const int li = lodLevelIndex(level);
+	if (tree3d && lodModels && (base.kind == world::BaseKind::Tree || base.kind == world::BaseKind::Static)) {
+		auto model = lodModels->findTree3d(base.model, assets);
+		for (size_t i = 0; !model && i < base.earlierModels.size(); ++i)
+			model = lodModels->findTree3d(base.earlierModels[i], assets);
+		auto texturesThere = [&](const std::string& path) {
+			const auto* parts = meshes.get(path);
+			return parts && !parts->empty() && std::ranges::all_of(*parts, [&](const nif::Mesh& m) {
+				const std::string& t = m.material.textures[0];
+				return t.empty() || assets.stamp(texturesPath(t)) != 0;
+			});
+		};
+		auto tallEnough = [&](const std::string& path) {
+			if (tree3dMinHeight <= 0)
+				return true;
+			auto top = base.model.empty() ? std::nullopt : modelTop(meshesPath(base.model), meshes);
+			if (!top)
+				top = modelTop(path, meshes);
+			return top && *top * scale >= tree3dMinHeight;
+		};
+		if (model && tallEnough(*model) && texturesThere(*model))
+			return LodModelChoice{*model, "3D tree LOD"};
+	}
 	auto choice = chooseLodModel(base, li, lodModels, assets);
 	if (!choice) {
 		// Only objects no mod gives any LOD model: a set that stops at a level was cut there on purpose.
@@ -589,7 +684,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	const bool large = world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
 	RefOutcome o{id, r, &base, world, K::Built, large};
 	bool generated = false;
-	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod)) {
+	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, req.ultraTrees, req.tree3dMinHeight)) {
 		o.model = std::move(c->path);
 		o.source = c->source;
 		generated = c->generated;
@@ -641,6 +736,29 @@ namespace {
 	}
 
 	bool fitsOneShape(const nif::Mesh& m) { return m.positions.size() <= nif::kMaxShapeVertices && m.triangles.size() <= nif::kMaxShapeTriangles; }
+
+	// The terms a part of a placed LOD model has (ShapeTokens): none for generated models.
+	uint8_t partTokens(const RefOutcome& oc, const nif::Mesh& m)
+	{
+		if (std::string_view(oc.source) == "generated")
+			return 0;
+		return ShapeTokens::of(m.name) | ShapeTokens::ofModel(oc.model);
+	}
+
+	// atlasUvShift as the part's terms allow: none for noatlas / usemipmaps, and for noreuv unless
+	// the UVs are in 0..1 already; none either for a passthru part with a slot 2 texture (that mask
+	// is sampled with the same UVs, so it cannot move to the atlas without its diffuse).
+	std::optional<std::array<float, 2>> partAtlasShift(const nif::Mesh& m, uint8_t tokens)
+	{
+		if (tokens & (ShapeTokens::NoAtlas | ShapeTokens::UseMipmaps))
+			return std::nullopt;
+		if ((tokens & ShapeTokens::PassThru) && !m.material.textures[2].empty())
+			return std::nullopt;
+		auto sh = atlasUvShift(m);
+		if (sh && (tokens & ShapeTokens::NoReuv) && ((*sh)[0] != 0.0f || (*sh)[1] != 0.0f))
+			return std::nullopt;
+		return sh;
+	}
 
 	// The terrain that clips a ref's parts: the chunk's own world only (none: nothing is clipped).
 	const world::Terrain* clipTerrain(const ChunkRequest& req, const ChunkRef& cr) { return cr.world == req.world ? req.terrain : nullptr; }
@@ -707,6 +825,8 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 			continue;
 		}
 		const auto* parts = meshes.dressed(oc->model, oc->base->model, textureSwaps(*req.model, *oc->base));
+		// Tree LOD models: crown / trunk brightness (TreeBrightness).
+		const bool treeModel = req.treeBrightness.any() && (oc->base->kind == world::BaseKind::Tree || std::string_view(oc->source) == "3D tree LOD");
 		const size_t outcomeIdx = st.outcomes.size();
 		st.outcomes.push_back(std::move(*oc));
 		++st.refs;
@@ -714,9 +834,19 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 		const Mat3 rot = rotationMatrix(r->rot, req.rotation);
 
 		const world::Terrain* clip = clipTerrain(req, cr);
+		// spherenormals: normals from the model's centre (bounds centre, at its base), found once per ref.
+		std::optional<std::array<float, 3>> sphereCentre;
+		auto centreOf = [&] {
+			if (!sphereCentre)
+				sphereCentre = sphereNormalsCentre(*parts);
+			return *sphereCentre;
+		};
 		for (auto& m : *parts) {
 			if (!fitsOneShape(m))
 				continue;
+			const float brightness = treeModel ? req.treeBrightness.of(m.name) : 1.0f;
+			const uint8_t tokens = partTokens(st.outcomes[outcomeIdx], m);
+			const bool passthru = tokens & ShapeTokens::PassThru;
 			const auto wp = worldPositions(m, *r, rot);
 			const auto tris = keptTriangles(m, wp, clip);
 			st.clippedTriangles += m.triangles.size() - tris.size();
@@ -736,12 +866,12 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 					}
 			}
 			const bool pass = alphaTested(m.material);
-			const Cover cover = pass || !req.covers ? Cover::None : req.covers->of(*st.outcomes[outcomeIdx].base);  // no passthru snow shape
+			const Cover cover = pass || passthru || !req.covers ? Cover::None : req.covers->of(*st.outcomes[outcomeIdx].base);  // no passthru snow shape
 			// A part inside one texture repeat draws from the atlas page that holds its texture.
 			const AtlasSlot* placed = nullptr;
 			std::array<float, 2> shift{};
 			if (req.atlas)
-				if (const auto sh = atlasUvShift(m); sh && (placed = req.atlas->find(atlasKey(m.material, pass))))
+				if (const auto sh = partAtlasShift(m, tokens); sh && (placed = req.atlas->find(atlasKey(m.material, pass))))
 					shift = *sh;
 			// Guard against unloadable raw DDS formats (e.g. BC6H HDR or corrupt headers) on
 			// non-atlased shapes: Skyrim SE crashes or corrupts when sampling them directly.
@@ -759,8 +889,14 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 					rawNormal.clear();
 				}
 			}
-			const std::string key = placed ? std::format("atlas {}|{}|{}|{}", placed->page, pass, large, static_cast<int>(cover))
-										   : std::format("{}|{}|{}|{}|{}", lower(m.material.textures[0]), lower(rawNormal), pass, large, static_cast<int>(cover));
+			// passthru: the part's own shader (ShapeTokens), so only parts with the same one share a shape.
+			const std::string glow = passthru ? m.material.textures[2] : std::string{};
+			const uint32_t flags1 = passthru ? (m.material.flags1 & ~kPassthruDrop1) | kPassFlags1 : pass ? kPassFlags1 : kObjFlags1;
+			const uint32_t flags2 = passthru ? (m.material.flags2 & ~kPassthruDrop2 & (glow.empty() ? ~kGlowMap2 : ~0u)) | 0x1u : pass ? kPassFlags2 : kObjFlags2;
+			const std::string shader = passthru ? std::format("|pt {:x} {:x} {} {} {}", flags1, flags2, lower(glow), m.material.softLighting, m.material.rimPower) : std::string{};
+			const std::string key = (placed ? std::format("atlas {}|{}|{}|{}", placed->page, pass, large, static_cast<int>(cover))
+											: std::format("{}|{}|{}|{}|{}", lower(m.material.textures[0]), lower(rawNormal), pass, large, static_cast<int>(cover))) +
+				shader;
 			auto slot = open.find(key);
 			if (slot == open.end() || !nif::shapeHasRoom(out[slot->second], used.size(), tris.size())) {
 				nif::LodShape s;
@@ -775,8 +911,14 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 						++st.flatNormalShapes;
 					}
 				}
-				s.flags1 = pass ? kPassFlags1 : kObjFlags1;
-				s.flags2 = pass ? kPassFlags2 : kObjFlags2;
+				s.flags1 = flags1;
+				s.flags2 = flags2;
+				if (passthru) {
+					s.glow = glow;
+					checkTexture(s.glow);
+					s.softLighting = m.material.softLighting;
+					s.rimPower = m.material.rimPower;
+				}
 				s.largeRef = large;
 				out.push_back(std::move(s));
 				slot = open.insert_or_assign(key, out.size() - 1).first;
@@ -789,14 +931,26 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 			const auto normals = m.normals.empty() ? faceNormals(m) : m.normals;
 			const auto& uvScale = m.material.uvScale;
 			const auto& uvOff = m.material.uvOffset;
+			const bool sphere = tokens & ShapeTokens::SphereNormals, fixed = tokens & ShapeTokens::FixedNormals;
+			const std::array<float, 3> centre = sphere ? centreOf() : std::array<float, 3>{};
 			for (uint32_t i : used) {
 				s.positions.push_back(wp[i]);
-				s.normals.push_back(apply(rot, normals[i]));
+				std::array<float, 3> n = normals[i];
+				if (sphere) {
+					const std::array<float, 3> d{m.positions[i][0] - centre[0], m.positions[i][1] - centre[1], m.positions[i][2] - centre[2]};
+					if (const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); len > 1e-4f)
+						n = {d[0] / len, d[1] / len, d[2] / len};
+				}
+				s.normals.push_back(fixed ? n : apply(rot, std::as_const(n)));  // (as_const: not std::apply)
 				std::array<float, 2> uv{0, 0};
 				if (!m.uvs.empty())
 					uv = {m.uvs[i][0] * uvScale[0] + uvOff[0], m.uvs[i][1] * uvScale[1] + uvOff[1]};
 				s.uvs.push_back(placed ? req.atlas->map(*placed, {uv[0] - shift[0], uv[1] - shift[1]}) : uv);
-				s.colors.push_back(m.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : m.colors[i]);
+				auto color = m.colors.empty() ? std::array<float, 4>{1, 1, 1, 1} : m.colors[i];
+				if (brightness != 1.0f)
+					for (int c = 0; c < 3; ++c)
+						color[c] = std::clamp(color[c] * brightness, 0.0f, 1.0f);
+				s.colors.push_back(color);
 			}
 			for (auto& t : tris)
 				s.triangles.push_back({remap[t[0]] + first, remap[t[1]] + first, remap[t[2]] + first});
@@ -836,7 +990,7 @@ ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes)
 			for (auto& t : m.material.textures)
 				if (t.size() > kLodliteTextures.size() && iequals(std::string_view(t).substr(0, kLodliteTextures.size()), kLodliteTextures))
 					plan.textures.insert(lower(t));
-			if (!fitsOneShape(m) || !atlasUvShift(m))
+			if (!fitsOneShape(m) || !partAtlasShift(m, partTokens(*oc, m)))
 				continue;
 			AtlasKey key = atlasKey(m.material, alphaTested(m.material));
 			if (!keys.contains(key) && !keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
