@@ -268,7 +268,8 @@ uint32_t chunkSegmentCount(int level);
 // appends -LargeRef to shapes in the large-ref ring.
 inline constexpr std::array<std::string_view, 5> kObjectLodShapeNames{"obj", "objsnow", "objash", "objpassthru", "treepassthru"};
 
-// <world>.<level>.<x>.<y>.bto, the object chunk file name (any case).
+// <world>.<level>.<x>.<y>.bto, the object chunk file name (any case). Seasonal files
+// (<world>.<level>.<x>.<y>.<season>.bto, Seasons of Skyrim) do not parse.
 struct ChunkName {
 	std::string world;
 	int level = 0, x = 0, y = 0;
@@ -277,7 +278,8 @@ std::optional<ChunkName> parseChunkFileName(std::string_view fileName);
 // A world's chunk files (any level) in an objects folder (meshes\terrain\<world>\objects), in no
 // particular order; none when the folder is missing.
 std::vector<std::pair<ChunkName, std::filesystem::path>> objectChunkFiles(const std::filesystem::path& dir, std::string_view world);
-std::string chunkFileName(std::string_view world, int level, int x, int y);
+// season (Seasons of Skyrim's WIN, SPR, SUM, AUT): <world>.<level>.<x>.<y>.<season>.bto.
+std::string chunkFileName(std::string_view world, int level, int x, int y, std::string_view season = {});
 // What the engine expects of a written chunk, checked on its parsed structure: root NiNode "obj",
 // BSSubIndexTriShape under BSMultiBoundNode, known names, -LargeRef with its DOLRED data, scale and
 // translation of the chunk, chunkSegmentCount segments covering every triangle in order. One line

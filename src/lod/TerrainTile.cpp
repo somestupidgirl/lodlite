@@ -163,23 +163,24 @@ std::optional<TerrainTile> buildTerrainTile(const Terrain& terrain, int level, i
 
 namespace {
 	// <world>\<world>.<level>.<x>.<y>: the tile's mesh and textures share it.
-	std::string tileStem(std::string_view world, int level, int x, int y)
+	std::string tileStem(std::string_view world, int level, int x, int y, std::string_view season)
 	{
-		return std::format("{}\\{}.{}.{}.{}", vfs::normalizePath(world), world, level, x, y);
+		return season.empty() ? std::format("{}\\{}.{}.{}.{}", vfs::normalizePath(world), world, level, x, y)
+							  : std::format("{}\\{}.{}.{}.{}.{}", vfs::normalizePath(world), world, level, x, y, season);
 	}
 }
 
-std::string terrainTilePath(std::string_view world, int level, int x, int y)
+std::string terrainTilePath(std::string_view world, int level, int x, int y, std::string_view season)
 {
-	return "meshes\\terrain\\" + tileStem(world, level, x, y) + ".btr";
+	return "meshes\\terrain\\" + tileStem(world, level, x, y, season) + ".btr";
 }
 
-std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal)
+std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal, std::string_view season)
 {
-	return "textures\\terrain\\" + tileStem(world, level, x, y) + (normal ? "_n.dds" : ".dds");
+	return "textures\\terrain\\" + tileStem(world, level, x, y, season) + (normal ? "_n.dds" : ".dds");
 }
 
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y)
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, std::string_view season)
 {
 	const float size = float(level) * Terrain::kCellSize;
 	nif::TerrainLod out;
@@ -189,8 +190,8 @@ std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view 
 	out.uvs.reserve(tile.positions.size());
 	for (const auto& p : tile.positions)
 		out.uvs.push_back({p[0] / size, 1.0f - p[1] / size});
-	out.diffuse = terrainTexturePath(world, level, x, y);
-	out.normal = terrainTexturePath(world, level, x, y, true);
+	out.diffuse = terrainTexturePath(world, level, x, y, false, season);
+	out.normal = terrainTexturePath(world, level, x, y, true, season);
 
 	// As xLODGen: at level 4 one shape per water height, each cell its own segment; above, one shape.
 	const bool perCell = chunkSegmentCount(level) > 1;
