@@ -303,7 +303,7 @@ namespace lodlite::lod
 		// SetMaterial(mat, true), assigns textureSet, calls ClearTextures() + LoadTextureSet(0)
 		// (ID 106510 — required for both vanilla OnLoadTextureSet and Community Shaders TruePBR),
 		// handles NullTextureSet culling (kAppCulled), and runs SetupGeometry + FinishSetupGeometry.
-		static REL::Relocation<void (*)(RE::TESModelTextureSwap*, RE::NiAVObject*)> apply{ REL::ID(14837) };
+		static REL::Relocation<void (*)(RE::TESModelTextureSwap*, RE::NiAVObject*)> apply{ REL::RelocationID(14660, 14837) };
 		apply(swap, &a_copy);
 		return matched;
 	}

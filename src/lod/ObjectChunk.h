@@ -53,6 +53,8 @@ public:
 	// Distance from a LOD model's origin to the farthest corner of its bounding box, in model units:
 	// an upper bound of its reach around the ref's position at any rotation; 0 when missing.
 	float reach(const std::string& path);
+	// Axis-aligned bounds {lo, hi} of a LOD model in model units; all 0 when missing.
+	std::pair<std::array<float, 3>, std::array<float, 3>> boundsOf(const std::string& path);
 	// LOD models that lost ground-blend skirts (dropGroundBlend), with the shapes dropped from each.
 	std::map<std::string, size_t> groundBlendModels() const;
 	// True when the DDS at Data-relative 'path' is in a format Skyrim SE can load directly (or is

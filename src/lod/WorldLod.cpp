@@ -8,6 +8,7 @@
 #include "StandIns.h"
 #include "TerrainLod.h"
 #include "LodCover.h"
+#include "OcclusionFile.h"
 
 #include "ObjectAtlas.h"
 #include "TreeAtlas.h"
@@ -52,6 +53,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 12: zero-plugin conservative TVDT occlusion file (lodlite\<world>.tvdt) built alongside world LOD;
 	// 11: omit own-world Persistent|IsFullLOD (0x10400) Neverfade refs from static LOD, MidRing, and DynamicLod + guard earlierModels fallback against mismatched replacement meshes;
 	// 10: exact per-world asset dependency tracking (.deps) + narrow LOD-discovery fingerprint + content-hashed deterministic BOS key;
 	// 9: restrict merged child-world refs to 8-connected city cells reachable from twin cells (drops stray disconnected (0,0) refs);
@@ -63,9 +65,9 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	// 12: upstream 11 with the ultra-trees changes (9: spherenormals copies of dynamic LOD models;
+	// 13: upstream 12 with the ultra-trees changes (9: spherenormals copies of dynamic LOD models;
 	// 8: DynDOLOD shape-name terms (ShapeTokens) on LOD models, chunk hash covers a model's terms)
-	constexpr uint64_t kInputsVersion = 12;
+	constexpr uint64_t kInputsVersion = 13;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
 	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
@@ -348,7 +350,7 @@ size_t removeWorldLod(const fs::path& out, std::string_view world)
 	n += removeTerrainLod(out, world);  // its textures are outside the folders removed whole
 	removeTree(std::format("meshes\\terrain\\{}", w));  // object chunks and the tree list: all ours in the output
 	removeTree(standInFolder(world));
-	for (const std::string& f : {manifestPath(world), inputsPath(world), depsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), objectAtlasStatePath(world), treeAtlasPath(world),
+	for (const std::string& f : {manifestPath(world), inputsPath(world), depsPath(world), ringListPath(world), dynamicListPath(world), standInListPath(world), tvdtFilePath(world), objectAtlasStatePath(world), treeAtlasPath(world),
 			 treeAtlasPath(world).substr(0, treeAtlasPath(world).size() - 4) + "_n.dds"})
 		n += fs::remove(pathBelow(out, f), ec) ? 1 : 0;
 	for (const auto season : kSeasonSuffixes) {  // seasonal terrain, manifests, atlas states, tree atlases
@@ -503,6 +505,10 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 		return "missing ring list";
 	if (!dynamicListCurrent(out, world))
 		return "missing dynamic list";
+	if (assets) {
+		if (const auto ls = readLodSettings(*assets, world); ls && !tvdtFileCurrent(out, world, *ls))
+			return "missing occlusion data";
+	}
 	if (!ObjectAtlas::present(out, world))
 		return "missing object atlas";
 	for (const auto& sea : seasons) {
@@ -1072,6 +1078,17 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		stats.dynamic = writeDynamicList(in.out, model, name, dynamicSel, cfg.rotation);
 	else
 		removeDynamicList(in.out, name);
+	// Conservative TVDT occlusion data read by the SKSE plugin's CheckVisibility hook: one per world,
+	// written by the default build (a season's swaps leave what hides the terrain as it is).
+	if (!seasonal) {
+		if (in.terrain && TvdtLayout::of(in.settings)) {
+			stats.occlusion = writeWorldTvdt(in.out, model, in.worldId, *in.terrain, in.settings, in.lodModels, *in.assets, meshes, in.impostors, cfg.rotation, stats.threads);
+			if (stats.occlusion.written)
+				clearInputsMark();
+		} else {
+			removeTvdtFile(in.out, world->editorId);
+		}
+	}
 	stats.chunkSeconds = secondsSince(t) - stats.textureSeconds - stats.atlasSeconds;
 	stats.totalSeconds = secondsSince(tStart);
 	return stats;

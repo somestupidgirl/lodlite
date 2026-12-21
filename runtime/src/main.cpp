@@ -7,6 +7,7 @@
 #include "engine/LargeRefLod.h"
 #include "lod/DynamicLod.h"
 #include "lod/MidRing.h"
+#include "lod/Occlusion.h"
 #include "lod/StandIns.h"
 
 #include <cctype>
@@ -63,17 +64,21 @@ namespace
 SKSEPluginInfo(
 	.Version = REL::Version{ LODLITE_VERSION_MAJOR, LODLITE_VERSION_MINOR, LODLITE_VERSION_PATCH, 0 },
 	.Name = "lodlite"sv,
-	.Author = "Mentally0Unstable"sv,
-	.RuntimeCompatibility = SKSE::PluginDeclaration::RuntimeCompatibility(SKSE::RUNTIME_SSE_1_6_1170, SKSE::RUNTIME_SSE_1_7_104))  // offsets and engine structs checked in these only (engine/Runtime.h)
+	.Author = "Mentally0Unstable"sv)
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	SKSE::AllocTrampoline(256);
-	logger::info("lodlite {} loaded", LODLITE_VERSION);
+	SKSE::AllocTrampoline(512);
+	logger::info("lodlite {} loaded (Skyrim {})", LODLITE_VERSION, REL::Module::get().version().string());
 	const bool midRingEnabled = readIniBool("MidRing", "bEnabled", true);
+	const bool occlusionEnabled = readIniBool("Occlusion", "bEnabled", true);
 	static bool s_standInsEnabled = true;
 	s_standInsEnabled = readIniBool("StandIns", "bEnabled", true);
+	if (occlusionEnabled)
+		lodlite::lod::InstallOcclusion();
+	else
+		logger::info("occlusion: disabled via lodlite.ini");
 	if (!lodlite::engine::InstallFrameHook()) {
 		logger::error("no frame hook: mid ring and stand-ins off");
 		lodlite::engine::InstallLargeRefLodFix(nullptr);

@@ -156,18 +156,25 @@ namespace {
 
 void InstallLargeRefLodFix(LargeRefListener* a_listener)
 {
-	// The two callers of sub_14028CDE0 (ID 18236): sub_14028C6A0 (ID 18232) and sub_14028CA20 (ID 18234);
-	// the terrain tick (engine/TerrainLod);
-	// the two callers of sub_14028D1C0 (ID 18237): ID 18233 +0x201 and ID 18235 +0x1F6.
-	if (!HookCall<CellEnteredGrid>(REL::ID(18232), 0x99, REL::ID(18236), "large ref LOD fix") ||
-		!HookCall<CellEnteredGrid>(REL::ID(18234), 0xE9, REL::ID(18236), "large ref LOD fix") || !InstallTerrainTick())
+	// Callers of CellEntered (SE 17821, AE 18236):
+	//   - caller 1: SE 17817 / AE 18232 (+0x99)
+	//   - caller 2: AE 18234 (+0xE9); on SE 1.5.97, 17819 calls 17817 directly rather than inlining it.
+	// Callers of CellLeft (SE 17822, AE 18237):
+	//   - caller 1: SE 17818 (+0x151) / AE 18233 (+0x201)
+	//   - caller 2: SE 17820 (+0x1D7) / AE 18235 (+0x1F6)
+	const bool enter1 = HookCall<CellEnteredGrid>(REL::RelocationID(17817, 18232), REL::RelocationID(17821, 18236), 0x140, 0, 0x99, "large ref LOD fix");
+	const bool enter2 = REL::Module::IsSE() ||
+		HookCall<CellEnteredGrid>(REL::RelocationID(0, 18234), REL::RelocationID(0, 18236), 0x180, 0, 0xE9, "large ref LOD fix");
+	if (!enter1 || !enter2 || !InstallTerrainTick())
 		return;
 	AddTerrainTick(RefreshExpired);
 	logger::info("large ref LOD fix installed");
 	if (!a_listener)
 		return;
-	if (!HookCall<CellLeftGrid>(REL::ID(18233), 0x201, REL::ID(18237), "large ref grid") ||
-		!HookCall<CellLeftGrid>(REL::ID(18235), 0x1F6, REL::ID(18237), "large ref grid")) {
+	const std::ptrdiff_t leave1Hint = REL::Module::IsSE() ? 0x151 : 0x201;
+	const std::ptrdiff_t leave2Hint = REL::Module::IsSE() ? 0x1D7 : 0x1F6;
+	if (!HookCall<CellLeftGrid>(REL::RelocationID(17818, 18233), REL::RelocationID(17822, 18237), 0x300, 0, leave1Hint, "large ref grid") ||
+		!HookCall<CellLeftGrid>(REL::RelocationID(17820, 18235), REL::RelocationID(17822, 18237), 0x300, 0, leave2Hint, "large ref grid")) {
 		logger::error("large ref grid: cell-left hook not installed, no listener");
 		return;
 	}

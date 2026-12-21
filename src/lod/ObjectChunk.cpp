@@ -479,6 +479,12 @@ float MeshCache::size(const std::string& path)
 	return std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
 }
 
+std::pair<std::array<float, 3>, std::array<float, 3>> MeshCache::boundsOf(const std::string& path)
+{
+	const auto b = bounds(path);
+	return {b.lo, b.hi};
+}
+
 float MeshCache::reach(const std::string& path)
 {
 	const auto [lo, hi] = bounds(path);
