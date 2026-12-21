@@ -1,6 +1,7 @@
 #include "lod/StandIns.h"
 
 #include "engine/Frame.h"
+#include "lod/Season.h"
 
 #include <cctype>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace lodlite::lod
 {
@@ -31,8 +33,8 @@ namespace lodlite::lod
 			return (std::uint64_t{ static_cast<std::uint32_t>(x) } << 32) | static_cast<std::uint32_t>(y);
 		}
 
-		// Cells with a stand-in per world (editor ID, lower case), read when the world's first
-		// cell loads. Main thread only (cell tasks).
+		// Cells with a stand-in per list (the world's editor ID, or "<world>.<SUFFIX>" in a season
+		// that has its own: SeasonalListName), read when its first cell loads. Main thread only (cell tasks).
 		class CellLists
 		{
 		public:
@@ -94,6 +96,24 @@ namespace lodlite::lod
 			return false;
 		}
 
+		// A stand-in of this world and cell from another season (the season changed while the cell
+		// stayed loaded): "lodlite standin <world> x,y" or "lodlite standin <world>.<SUFFIX> x,y".
+		void detachOtherSeasons(RE::NiNode& cell3D, std::string_view world, const std::string& keep)
+		{
+			const std::string prefix = std::format("lodlite standin {}", world);
+			std::vector<RE::NiAVObject*> gone;
+			for (auto& child : cell3D.GetChildren()) {
+				if (!child)
+					continue;
+				const std::string_view n = child->name.c_str();
+				if (n.size() > prefix.size() && _strnicmp(n.data(), prefix.data(), prefix.size()) == 0 && (n[prefix.size()] == ' ' || n[prefix.size()] == '.') &&
+					_stricmp(n.data(), keep.c_str()) != 0 && n.substr(n.rfind(' ')) == std::string_view(keep).substr(keep.rfind(' ')))
+					gone.push_back(child.get());
+			}
+			for (auto* g : gone)
+				cell3D.DetachChild(g);
+		}
+
 		void attach(RE::FormID cellId)
 		{
 			auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(cellId);
@@ -105,14 +125,19 @@ namespace lodlite::lod
 			const auto* xy = cell->GetCoordinates();
 			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
 			const char* world = data.worldSpace->GetFormEditorID();
-			if (!xy || !cell3D || !world || !*world || !lists.has(world, xy->cellX, xy->cellY))
+			if (!xy || !cell3D || !world || !*world)
 				return;
-			const std::string name = nodeName(world, xy->cellX, xy->cellY);
+			// The current season's stand-ins when it has its own (Seasons of Skyrim), else the default ones.
+			const std::string list = SeasonalListName(world, "standins");
+			if (!lists.has(list, xy->cellX, xy->cellY))
+				return;
+			const std::string name = nodeName(list, xy->cellX, xy->cellY);
 			if (attached(*cell3D, name))
 				return;
+			detachOtherSeasons(*cell3D, world, name);
 
 			const auto t0 = std::chrono::steady_clock::now();
-			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", world, xy->cellX, xy->cellY);
+			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", list, xy->cellX, xy->cellY);
 			RE::NiPointer<RE::NiNode> model;
 			const RE::BSModelDB::DBTraits::ArgsType args{};
 			if (RE::BSModelDB::Demand(path.c_str(), model, args) != RE::BSResource::ErrorCode::kNone || !model) {
@@ -131,7 +156,7 @@ namespace lodlite::lod
 			cell3D->AttachChild(node, false);  // appended: the cell node's own children keep their slots
 			RE::NiUpdateData update{};
 			node->Update(update);
-			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", world, xy->cellX, xy->cellY,
+			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", list, xy->cellX, xy->cellY,
 				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 		}
 
