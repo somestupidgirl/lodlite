@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -40,6 +41,13 @@ public:
 
 	// Active plugins in load order, with their winning paths. Missing files are reported.
 	std::vector<std::pair<std::string, std::filesystem::path>> plugins(std::vector<std::string>* problems = nullptr) const;
+	// The plugins the game loads first without a plugins.txt entry (Skyrim.esm ... Dragonborn.esm).
+	static std::span<const char* const> implicitPlugins();
+	// Sheson's terrain LOD generation plugin when it is installed but not active:
+	// SSE-Terrain-Tamriel-Extend.esm, else SSE-Terrain-Tamriel.esm; none while either is active.
+	// xLODGen users enable it only while generating; lodlite reads it for terrain alone
+	// (esp::LoadOrder::addTerrainOnly), so it can stay disabled in game.
+	std::optional<std::pair<std::string, std::filesystem::path>> terrainOnlyPlugin() const;
 
 	// sResourceArchiveList + sResourceArchiveList2 from the profile's Skyrim.ini, in order.
 	std::vector<std::string> iniArchives() const;
