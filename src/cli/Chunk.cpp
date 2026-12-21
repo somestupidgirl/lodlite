@@ -114,9 +114,9 @@ int chunk(const Args& a)
 	const uint32_t worldId = in.worldId;
 	const auto* w = in.world;
 	for (auto& c : lod::childWorldLod(model, worldId))
-		std::println("child worldspace {} (PNAM flags 0x{:02X}): {} ({} of {} object-LOD refs repeat a parent ref)", c.world->editorId,
+		std::println("child worldspace {} (PNAM flags 0x{:02X}): {} ({} of {} object-LOD refs repeat a parent ref{})", c.world->editorId,
 			c.world->parentFlags, c.merged ? "merged into LOD" : c.world->parentFlags & world::kParentUseLod ? "copy of the parent area, own LOD" : "own LOD",
-			c.twins, c.candidates);
+			c.twins, c.candidates, c.droppedOutliers ? std::format(", {} stray refs outside city skipped", c.droppedOutliers) : "");
 	const auto merged = lod::mergedChildren(model, worldId);
 	const auto names = pluginNames(in.files);
 	vfs::Mo2Assets assets(mo2, names);
@@ -222,13 +222,14 @@ int chunk(const Args& a)
 			std::println("  missing texture {}", t);
 		for (auto& m : cs.failedModels)
 			std::println("  no impostor for {}", m);
-		treeAtlas = lod::TreeAtlas::pack(used);
+		treeAtlas = lod::TreeAtlas::pack(used, 4096, 8192, true);
 		lod::BillboardStyle style;
 		style.diffuse = atlasPath;
 		style.normal = atlasPath.substr(0, atlasPath.size() - 4) + "_n.dds";
-		const auto bs = lod::appendBillboards(shapes, st.trees, cache, *treeAtlas, style, rules);
-		std::println("tree billboards: {} trees from {} models, {} quads; {} below {:.0f} units, {} without impostor; atlas {}x{}", bs.trees, used.size(),
-			bs.quads, bs.small, rules.minHeight, bs.skipped, treeAtlas->width(), treeAtlas->height());
+		const auto bbDetail = a.level == 4 ? lod::BillboardDetail::Relief : lod::BillboardDetail::Flat;
+		const auto bs = lod::appendBillboards(shapes, st.trees, cache, *treeAtlas, style, rules, bbDetail);
+		std::println("tree billboards: {} trees from {} models, {} tris ({} quad-eq); {} below {:.0f} units, {} without impostor; atlas {}x{}", bs.trees, used.size(),
+			bs.triangles, bs.quads, bs.small, rules.minHeight, bs.skipped, treeAtlas->width(), treeAtlas->height());
 	}
 	if (a.trees && !st.trees.empty()) {
 		st.shapes = shapes.size();
@@ -260,10 +261,11 @@ int chunk(const Args& a)
 		if (!gpu)
 			gpu = render::Gpu::create();  // BC7 on the CPU takes minutes per texture
 		std::println("writing PBR albedo LOD copies ({} sources)...", materials.pbrSources().size());
-		const auto pt = lod::writePbrLodTextures(materials.pbrSources(), assets, a.out, gpu.get(), 0);
+		const auto pbrTone = lod::detectPbrLodTone(assets);
+		const auto pt = lod::writePbrLodTextures(materials.pbrSources(), assets, a.out, gpu.get(), 0, pbrTone);
 		std::println("PBR albedo LOD copies: {} written, {} unchanged, {} failed", pt.written, pt.unchanged, pt.failed);
 		if (texGen) {
-			const auto tg = lod::writeTexGenTextures(materials.texGenTextures(), *texGen, assets, a.out, gpu.get());
+			const auto tg = lod::writeTexGenTextures(materials.texGenTextures(), *texGen, assets, a.out, gpu.get(), pbrTone);
 			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", tg.written, tg.unchanged, tg.failed,
 				tg.failedPaths.empty() ? "" : ", e.g. " + tg.failedPaths.front());
 		}

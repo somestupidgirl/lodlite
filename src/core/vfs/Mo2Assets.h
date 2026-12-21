@@ -25,6 +25,7 @@ public:
 	uint64_t copiesStamp(std::string_view dataPath) const override;
 	void forEachCopy(std::string_view dataPath, const std::function<void(const std::vector<uint8_t>&)>& fn) const override;
 	uint64_t fingerprint(const std::vector<std::string>& folders, const std::vector<std::string>& except) const override;
+	uint64_t lodDiscoveryFingerprint() const override;
 	size_t archiveCount() const { return archives_.size(); }
 	size_t looseCount() const { return loose_.size(); }
 

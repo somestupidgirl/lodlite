@@ -15,6 +15,7 @@ namespace lodlite {
 
 inline std::filesystem::path u8path(std::string_view s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
 inline std::string fromU8(const std::u8string& u) { return std::string(reinterpret_cast<const char*>(u.data()), u.size()); }
+inline std::string pathU8(const std::filesystem::path& p) { return fromU8(p.u8string()); }
 
 // A Data-relative path under a root folder (an output mod, a mod folder).
 inline std::filesystem::path pathBelow(const std::filesystem::path& root, std::string_view dataPath) { return root / u8path(dataPath); }

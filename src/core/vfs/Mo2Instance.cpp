@@ -74,7 +74,7 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 {
 	Mo2Instance m;
 	fs::path modsDir = instanceDir / "mods", overwriteDir = instanceDir / "overwrite", profilesDir = instanceDir / "profiles";
-	const std::string base = instanceDir.string();
+	const std::string base = pathU8(instanceDir);
 	auto expand = [&](std::string v) {
 		if (auto p = v.find("%BASE_DIR%"); p != std::string::npos)
 			v.replace(p, 10, base);
@@ -111,7 +111,7 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 		overwriteDir = overrides.overwriteDir;
 	if (m.gameDir_.empty() && overrides.dataDir.empty()) {
 		if (!hasMo2Ini)
-			throw std::runtime_error(std::format("ModOrganizer.ini not found in {} (and --game not provided)", instanceDir.string()));
+			throw std::runtime_error(std::format("ModOrganizer.ini not found in {} (and --game not provided)", pathU8(instanceDir)));
 		throw std::runtime_error("no gamePath in ModOrganizer.ini (and --game not provided)");
 	}
 	if (m.gameDir_.empty())
@@ -126,7 +126,7 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 	}
 	m.profile_ = profile;
 	if (m.profileDir_.empty() || !fs::is_directory(m.profileDir_))
-		throw std::runtime_error(std::format("MO2 profile '{}' not found in {}", profile, m.profileDir_.parent_path().string()));
+		throw std::runtime_error(std::format("MO2 profile '{}' not found in {}", profile, pathU8(m.profileDir_.parent_path())));
 	m.skyrimIni_ = !overrides.skyrimIni.empty() ? overrides.skyrimIni : m.profileDir_ / "Skyrim.ini";
 
 	const auto skip = [&](const fs::path& dir) { return skipMod && skipMod(dir); };

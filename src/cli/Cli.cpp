@@ -46,7 +46,7 @@ Args parse(int argc, char** argv)
 	Args a;
 	if (argc > 1)
 		a.command = argv[1];
-	a.cache = fs::path(argv[0]).parent_path() / "cache" / "trees";
+	a.cache = u8path(argv[0]).parent_path() / "cache" / "trees";
 	for (int i = 2; i < argc; i += 2) {
 		const std::string k = argv[i];
 		if (i + 1 >= argc)
@@ -142,7 +142,7 @@ vfs::Mo2Instance openInputs(const Args& a, const fs::path& alsoSkip)
 	std::vector<fs::path> leftOut;
 	auto mo2 = lod::openInputs(a.instance, a.profile, alsoSkip, &leftOut, a.mo2);
 	for (auto& dir : leftOut)
-		std::println("inputs: left out {}", dir.string());
+		std::println("inputs: left out {}", pathU8(dir));
 	return mo2;
 }
 
@@ -156,7 +156,7 @@ vfs::Mo2Instance openToWrite(const Args& a)
 lod::TreeBakeConfig treeBakeConfig(const Args& a)
 {
 	lod::TreeBakeConfig cfg;
-	cfg.image.maxSize = a.size ? static_cast<uint32_t>(a.size) : 256;
+	cfg.image.maxSize = a.size ? static_cast<uint32_t>(a.size) : 384;
 	return cfg;
 }
 
@@ -176,7 +176,7 @@ std::optional<lod::TexGenRules> loadTexGen(const Args& a, const vfs::Mo2Instance
 	std::vector<std::string> notes;
 	auto rules = lod::TexGenRules::load(dirs, assets, plugins, &notes);
 	for (auto& d : dirs)
-		std::println("TexGen rule folder: {}", d.string());
+		std::println("TexGen rule folder: {}", pathU8(d));
 	for (auto& n : notes)
 		std::println("{}", n);
 	if (a.texGenDerive) {

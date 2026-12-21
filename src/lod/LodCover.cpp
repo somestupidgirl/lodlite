@@ -15,9 +15,13 @@ namespace {
 CoverIndex::CoverIndex(const world::WorldModel& model, MeshCache& meshes)
 {
 	for (auto& [id, mo] : model.materials) {
-		Cover c = contains(mo.editorId, "snow") ? Cover::Snow : contains(mo.editorId, "ash") ? Cover::Ash : Cover::None;
-		if (c != Cover::None && !mo.model.empty())
-			if (const auto* m = meshes.get(mo.model); m && m->empty())  // a blank material: switched off
+		const bool isAsh = contains(mo.editorId, "ash");
+		const bool isSnow = contains(mo.editorId, "snow") || (mo.snowFlag && !isAsh);
+		Cover c = isSnow ? Cover::Snow : isAsh ? Cover::Ash : Cover::None;
+		// Multipass materials with a blank MODL are switched off (e.g. Better Dynamic Snow on glaciers);
+		// single-pass materials project via DATA and do not use MODL.
+		if (c != Cover::None && !mo.singlePass && !mo.model.empty())
+			if (const auto* m = meshes.get(mo.model); m && m->empty())
 				c = Cover::None;
 		if (c != Cover::None)
 			byMaterial_.emplace(id, c);

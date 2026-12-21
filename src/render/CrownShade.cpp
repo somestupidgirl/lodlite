@@ -7,13 +7,34 @@
 namespace lodlite::render {
 
 namespace {
-	bool isLeaf(const nif::Material& m) { return m.hasAlpha && (m.alphaFlags & 0x201); }  // alpha test or blend
-
 	float smoothstep(float e0, float e1, float x)
 	{
 		const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
 		return t * t * (3 - 2 * t);
 	}
+}
+
+bool isLeafMesh(const nif::Material& m) { return m.hasAlpha && (m.alphaFlags & 0x201); }  // alpha test or blend
+
+CrownInfo crownBounds(const std::vector<nif::Mesh>& meshes)
+{
+	CrownInfo info;
+	info.lo = {1e30f, 1e30f, 1e30f};
+	info.hi = {-1e30f, -1e30f, -1e30f};
+	for (auto& m : meshes)
+		if (isLeafMesh(m.material))
+			for (auto& p : m.positions) {
+				info.valid = true;
+				for (int c = 0; c < 3; ++c)
+					info.lo[c] = std::min(info.lo[c], p[c]), info.hi[c] = std::max(info.hi[c], p[c]);
+			}
+	if (info.valid) {
+		for (int c = 0; c < 3; ++c) {
+			info.centre[c] = (info.lo[c] + info.hi[c]) / 2;
+			info.radius[c] = std::max((info.hi[c] - info.lo[c]) / 2, 1.0f);
+		}
+	}
+	return info;
 }
 
 std::vector<std::vector<float>> crownShade(const std::vector<nif::Mesh>& meshes, float strength)
@@ -24,28 +45,15 @@ std::vector<std::vector<float>> crownShade(const std::vector<nif::Mesh>& meshes,
 	if (strength <= 0)
 		return out;
 
-	std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-	bool any = false;
-	for (auto& m : meshes)
-		if (isLeaf(m.material))
-			for (auto& p : m.positions) {
-				any = true;
-				for (int c = 0; c < 3; ++c)
-					lo[c] = std::min(lo[c], p[c]), hi[c] = std::max(hi[c], p[c]);
-			}
-	if (!any)
+	const CrownInfo crown = crownBounds(meshes);
+	if (!crown.valid)
 		return out;
-	std::array<float, 3> centre, radius;
-	for (int c = 0; c < 3; ++c) {
-		centre[c] = (lo[c] + hi[c]) / 2;
-		radius[c] = std::max((hi[c] - lo[c]) / 2, 1.0f);
-	}
 	for (size_t mi = 0; mi < meshes.size(); ++mi)
 		for (size_t i = 0; i < meshes[mi].positions.size(); ++i) {
 			const auto& p = meshes[mi].positions[i];
 			float q[3], len2 = 0;
 			for (int c = 0; c < 3; ++c) {
-				q[c] = (p[c] - centre[c]) / radius[c];
+				q[c] = (p[c] - crown.centre[c]) / crown.radius[c];
 				len2 += q[c] * q[c];
 			}
 			// Depth: 0 on the crown's ellipsoid and outside it, 1 at its centre. Low: 0 at

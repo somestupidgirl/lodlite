@@ -18,6 +18,12 @@ bool Placement::alwaysPresent() const
 	return !(flags & RecFlag::Deleted) && !startsDisabled && !switchable;
 }
 
+bool Placement::isFullLod() const
+{
+	constexpr uint32_t kNeverfade = RecFlag::Persistent | RecFlag::IsFullLod;
+	return (flags & kNeverfade) == kNeverfade;
+}
+
 std::array<int, 2> Placement::cell() const
 {
 	return {static_cast<int>(std::floor(pos[0] / 4096.0f)), static_cast<int>(std::floor(pos[1] / 4096.0f))};
@@ -278,6 +284,12 @@ namespace {
 						mo.editorId = zstr(f);
 					else if (t == sig("MODL"))
 						mo.model = zstr(f);
+					else if (t == sig("DATA")) {
+						if (f.size() >= 0x30)
+							mo.singlePass = rd<uint32_t>(f, 0x2C) != 0;
+						if (f.size() >= 0x34)
+							mo.snowFlag = (rd<uint32_t>(f, 0x30) & 1) != 0;
+					}
 				});
 				out.materials.emplace_back(id, std::move(mo));
 			} else if (r.type == sig("TXST") && ctx.topLabel == r.type) {

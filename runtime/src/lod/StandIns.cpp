@@ -120,9 +120,11 @@ namespace lodlite::lod
 			if (!cell || !cell->IsExteriorCell())
 				return;
 			auto& data = cell->GetRuntimeData();
+			if (!data.worldSpace || cell == data.worldSpace->persistentCell)
+				return;
 			const auto* xy = cell->GetCoordinates();
 			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
-			const char* world = data.worldSpace ? data.worldSpace->GetFormEditorID() : nullptr;
+			const char* world = data.worldSpace->GetFormEditorID();
 			if (!xy || !cell3D || !world || !*world)
 				return;
 			// The current season's stand-ins when it has its own (Seasons of Skyrim), else the default ones.

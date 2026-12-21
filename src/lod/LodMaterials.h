@@ -7,10 +7,13 @@
 // against DynDOLOD's per-shape list for this modlist (reports/vcprobe_tamriel.tsv): 98.3% of
 // 7749 shapes agree; the rest are all-white shapes, which look the same either way.
 //
-// PBR albedo (Community Shaders True PBR, textures\pbr\...) is stored sRGB-flagged and is
-// linear colour once sampled: the stock LOD shader shows it far too dark. LOD uses a copy,
-// plain UNORM, with each sampled channel raised to 1/gamma (gamma 1.5 matches DynDOLOD's own
-// copies within 3/255 and is what the Community Shaders authors suggest).
+// PBR albedo (Community Shaders True PBR, textures\pbr\...) is stored sRGB-flagged and decodes to
+// linear colour on sample; Skyrim's non-PBR LODObjects shader reads plain UNORM textures directly.
+// To match Community Shaders' Color::Diffuse + Color::PBRLightingScale (Color.hlsli):
+//   - CS default (LinearLighting off): TruePBR outputs 0.65 * LinearToSrgb(linear), so LOD copies
+//     encode clamp(0.65 * LinearToSrgb(linear), 0, 1).
+//   - CS LinearLighting on: LODObjects applies pow(c, colorGamma) * vanillaDiffuseColorMult, so
+//     LOD copies encode clamp((linear / vanillaDiffuseColorMult)^(1 / colorGamma), 0, 1).
 #include "Nif.h"
 #include "TexGenTextures.h"
 #include "util/Hash.h"
@@ -38,7 +41,22 @@ namespace lodlite::lod {
 
 class PbrPatcher;
 
-inline constexpr float kPbrLodGamma = 1.5f;
+struct PbrLodTone {
+	bool linearLighting = false;
+	float pbrScale = 0.65f;
+	float colorGamma = 1.8f;
+	float diffuseMult = 1.0f;
+	bool operator==(const PbrLodTone&) const = default;
+};
+
+// Detects Community Shaders' Linear Lighting mode from the VFS (SettingsDefault/SettingsUser/Overrides);
+// defaults to CS's standard mode (linearLighting = false, pbrScale = 0.65).
+PbrLodTone detectPbrLodTone(const vfs::AssetSource& assets);
+// 8-bit linear PBR albedo -> plain-UNORM LOD albedo lookup table matching the active CS tone curve.
+std::array<uint8_t, 256> pbrLodLut(const PbrLodTone& tone);
+std::string pbrLodToneTag(const PbrLodTone& tone);
+uint64_t pbrLodToneKey(const PbrLodTone& tone);
+
 // The folder of the textures lodlite generates (PBR copies, stitched TexGen textures, atlases).
 inline constexpr std::string_view kLodliteTextures = "textures\\lodlite\\";
 // Made for LOD: a LOD folder or "lod" in the file name, and lodlite's stitched TexGen copies.
@@ -151,10 +169,10 @@ struct PbrLodTextureStats {
 // A copy whose source is gone or failed keeps its manifest line (removeUnusedPbrLodTextures deletes it).
 // Sources are read and converted on `threads` threads (0 = one per core).
 PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const std::filesystem::path& out,
-	render::Gpu* gpu, unsigned threads, float gamma = kPbrLodGamma, uint32_t maxSize = 1024);
+	render::Gpu* gpu, unsigned threads, const PbrLodTone& tone = {}, uint32_t maxSize = 1024);
 // Every copy the manifest lists is in place (true when there is no manifest: nothing written yet).
-bool pbrLodTexturesPresent(const std::filesystem::path& out, float gamma = kPbrLodGamma, uint32_t maxSize = 1024);
+bool pbrLodTexturesPresent(const std::filesystem::path& out, const PbrLodTone& tone = {}, uint32_t maxSize = 1024);
 // Deletes the listed copies whose LOD texture path (lower case) is not in inUse; returns how many.
-size_t removeUnusedPbrLodTextures(const std::filesystem::path& out, const std::set<std::string>& inUse, float gamma = kPbrLodGamma, uint32_t maxSize = 1024);
+size_t removeUnusedPbrLodTextures(const std::filesystem::path& out, const std::set<std::string>& inUse);
 
 }

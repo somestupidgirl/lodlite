@@ -1,12 +1,15 @@
 #include "BosSwaps.h"
 #include "FormSpecs.h"
 
+#include "util/Files.h"
 #include "util/Hash.h"
 #include "util/Text.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <format>
+#include <fstream>
 #include <numbers>
 #include <optional>
 #include <sstream>
@@ -166,15 +169,165 @@ namespace {
 		std::vector<uint32_t> includeWorlds, excludeWorlds;
 		bool unresolvableFilter = false;
 	};
+	constexpr std::string_view kBosCacheHeader = "bos 2";
+	constexpr uint64_t kBosKeyVersion = 2;
+
+	std::filesystem::path bosHashesPath(const std::filesystem::path& out)
+	{
+		return pathBelow(out, "lodlite\\bos.hashes");
+	}
+
+	// Hashes only the normalized deterministic BOS rules (same sections & filters applyBosSwaps uses):
+	// ignores mtime, UTF-8 BOM, comments, blank lines, whitespace, unknown sections, and randomized lines.
+	uint64_t hashDeterministicBosText(std::string_view raw)
+	{
+		if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+			static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF)
+			raw.remove_prefix(3);
+
+		Fnv h;
+		h.add(kBosKeyVersion);
+		enum class Section { None, References, Transforms, Forms };
+		Section sec = Section::None;
+
+		size_t pos = 0;
+		while (pos <= raw.size()) {
+			size_t nl = raw.find('\n', pos);
+			if (nl == std::string_view::npos)
+				nl = raw.size();
+			std::string_view line = raw.substr(pos, nl - pos);
+			pos = nl + 1;
+			if (!line.empty() && line.back() == '\r')
+				line.remove_suffix(1);
+			if (const size_t semi = line.find(';'); semi != std::string_view::npos)
+				line = line.substr(0, semi);
+			const std::string t = trim(line);
+			if (t.empty())
+				continue;
+
+			if (t.front() == '[' && t.back() == ']') {
+				const std::string hdr = trim(std::string_view(t).substr(1, t.size() - 2));
+				const auto parts = splitTrimmed(hdr, '|');
+				const std::string kind = parts.empty() ? std::string{} : lower(parts[0]);
+				sec = Section::None;
+				if (kind == "references") {
+					sec = Section::References;
+					h.add(1u).str("references");
+				} else if (kind == "transforms") {
+					sec = Section::Transforms;
+					h.add(1u).str("transforms");
+				} else if (kind == "forms") {
+					sec = Section::Forms;
+					h.add(1u).str("forms");
+					if (parts.size() >= 2 && !parts[1].empty())
+						h.str(lower(parts[1]));
+				}
+				continue;
+			}
+			if (sec == Section::None)
+				continue;
+
+			const auto cols = splitTrimmed(t, '|');
+			if (cols.size() < 2)
+				continue;
+			bool det = true;
+			for (size_t k = 2; k < cols.size(); ++k)
+				if (!isDeterministicChance(cols[k]))
+					det = false;
+			if (!det)
+				continue;
+
+			if (sec == Section::Transforms || looksLikeTransforms(cols[1])) {
+				if (parseTransforms(cols[1]).hasRandom)
+					continue;
+			} else {
+				if (cols[1].find(',') != std::string::npos)
+					continue;  // randomized pool
+				if (cols.size() >= 3 && looksLikeTransforms(cols[2]) && parseTransforms(cols[2]).hasRandom)
+					continue;
+			}
+
+			h.add(2u).add(cols.size());
+			for (const auto& c : cols)
+				h.str(lower(c));
+		}
+		return h.h;
+	}
+}
+
+BosKeyResult bosSwapsKeyWithCache(const vfs::AssetSource& assets, const std::filesystem::path& out)
+{
+	BosKeyResult res;
+	std::unordered_map<std::string, std::pair<uint64_t, uint64_t>> cached;  // file -> {stamp, content}
+	bool hadCache = false;
+	if (!out.empty()) {
+		std::ifstream in(bosHashesPath(out));
+		if (std::string hdr; std::getline(in, hdr) && hdr == kBosCacheHeader) {
+			hadCache = true;
+			uint64_t st = 0, content = 0;
+			std::string line;
+			while (in >> std::hex >> st >> content) {
+				std::string file;
+				std::getline(in >> std::ws, file);
+				if (!file.empty())
+					cached.emplace(std::move(file), std::pair{st, content});
+			}
+		}
+	}
+
+	const auto files = swapIniFiles(assets);
+	Fnv h;
+	h.add(kBosKeyVersion);
+	std::unordered_set<std::string> present;
+	present.reserve(files.size());
+	for (const auto& f : files) {
+		present.insert(f);
+		const uint64_t st = assets.stamp(f);
+		uint64_t content = 0;
+		const auto it = cached.find(f);
+		if (it != cached.end() && it->second.first == st) {
+			content = it->second.second;
+		} else {
+			res.cacheStale = true;
+			if (const auto bytes = assets.read(f))
+				content = hashDeterministicBosText(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+			if (hadCache) {
+				if (it == cached.end())
+					res.changedFiles.push_back(f + " (added)");
+				else if (it->second.second != content)
+					res.changedFiles.push_back(f + " (modified)");
+			}
+		}
+		res.files.push_back({f, st, content});
+		h.str(f).add(content);
+	}
+	if (hadCache) {
+		for (const auto& [f, _] : cached)
+			if (!present.contains(f)) {
+				res.cacheStale = true;
+				res.changedFiles.push_back(f + " (removed)");
+			}
+		std::ranges::sort(res.changedFiles);
+	} else if (!out.empty()) {
+		res.cacheStale = true;
+	}
+	res.key = h.h;
+	return res;
+}
+
+void saveBosHashes(const std::filesystem::path& out, const std::vector<BosFileHash>& files)
+{
+	if (out.empty())
+		return;
+	std::string text = std::format("{}\n", kBosCacheHeader);
+	for (const auto& f : files)
+		std::format_to(std::back_inserter(text), "{:016x} {:016x} {}\n", f.stamp, f.content, f.file);
+	replaceFile(bosHashesPath(out), text);
 }
 
 uint64_t bosSwapsKey(const vfs::AssetSource& assets)
 {
-	Fnv h;
-	h.add(1);  // BOS parser version
-	for (const auto& f : swapIniFiles(assets))
-		h.str(f).add(assets.stamp(f));
-	return h.h;
+	return bosSwapsKeyWithCache(assets, {}).key;
 }
 
 BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const vfs::AssetSource& assets)

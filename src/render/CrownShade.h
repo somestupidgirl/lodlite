@@ -5,9 +5,18 @@
 // The crown is the box of the alpha-tested (leaf) shapes. SpeedTree shades this way too.
 #include "Nif.h"
 
+#include <array>
 #include <vector>
 
 namespace lodlite::render {
+
+struct CrownInfo {
+	bool valid = false;
+	std::array<float, 3> lo{}, hi{}, centre{}, radius{};
+};
+
+bool isLeafMesh(const nif::Material& m);
+CrownInfo crownBounds(const std::vector<nif::Mesh>& meshes);
 
 // Per mesh, per vertex: albedo factor in [1 - strength, 1]. All 1 when no mesh is
 // alpha-tested (no crown) or strength is 0.

@@ -39,6 +39,12 @@ public:
 	// any such file is added, removed or changed, or another copy wins. Cheap enough to take at
 	// every start, to learn whether anything a build read has changed.
 	virtual uint64_t fingerprint(const std::vector<std::string>& folders, const std::vector<std::string>& except) const = 0;
+	// Narrow discovery fingerprint covering only assets that can introduce a newly discovered LOD
+	// input (all BSA archives, dyndolod\, lodsettings\, loose *_lod*.nif / meshes\dyndolod\*.nif,
+	// loose textures\lod\*.dds / *noalpha.dds). Paired with per-world recorded asset dependencies
+	// so unrelated runtime files (shader caches, flowmaps, UI, screenshots, character mods) do not
+	// trigger false rebuilds.
+	virtual uint64_t lodDiscoveryFingerprint() const { return 0; }
 	// Identity of every copy of a file (stamp: the winner's only): changes when any copy is added,
 	// removed or changed. 0 when the file does not exist. Default: the winner's stamp.
 	virtual uint64_t copiesStamp(std::string_view dataPath) const { return stamp(dataPath); }

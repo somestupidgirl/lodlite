@@ -55,4 +55,19 @@ inline float boxOverlap(const ModelBox& a, const ModelBox& b, float pad)
 	return float(inter / (va + vb - inter));
 }
 
+// Fraction of inner's padded box volume that lies inside outer's padded box.
+inline float boxContained(const ModelBox& inner, const ModelBox& outer, float pad)
+{
+	if (!inner.valid() || !outer.valid())
+		return 0;
+	double inter = 1, vi = 1;
+	for (int i = 0; i < 3; ++i) {
+		const double lo = std::max(inner.lo[i] - pad, outer.lo[i] - pad);
+		const double hi = std::min(inner.hi[i] + pad, outer.hi[i] + pad);
+		inter *= std::max(0.0, hi - lo);
+		vi *= double(inner.hi[i] - inner.lo[i]) + 2.0 * pad;
+	}
+	return vi > 0 ? float(inter / vi) : 0.0f;
+}
+
 }

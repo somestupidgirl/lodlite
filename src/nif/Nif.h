@@ -58,6 +58,8 @@ struct LodShape {
 	std::string glow;  // slot 2: soft / rim light mask (empty: none)
 	uint32_t flags1 = 0, flags2 = 0;
 	float softLighting = 0.3f, rimPower = 2.0f;  // BSLightingShaderProperty lighting effects 1 / 2 (nifly defaults)
+	uint32_t clampMode = 3;                      // 3 = WRAP_S_WRAP_T, 0 = CLAMP_S_CLAMP_T (atlases)
+	bool noSpecular = false;                     // true: zero specular/emissive (tree billboards)
 	bool largeRef = false;
 	std::vector<std::array<float, 3>> positions, normals;
 	std::vector<std::array<float, 2>> uvs;

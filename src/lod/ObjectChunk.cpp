@@ -1,5 +1,6 @@
 #include "ObjectChunk.h"
 #include "ImageIo.h"
+#include "util/Files.h"
 #include "util/Text.h"
 
 #include "LodCover.h"
@@ -135,7 +136,7 @@ std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int 
 			byName = LodModelChoice{*p, "file name"};
 		else
 			for (const auto& earlier : base.earlierModels)
-				if (auto e = lodModels->find(earlier, levelIdx, assets)) {
+				if (auto e = lodModels->find(earlier, levelIdx, assets); e && lodModels->fitsEarlier(base.model, earlier, *e, assets)) {
 					byName = LodModelChoice{*e, "file name (earlier model)"};
 					break;
 				}
@@ -146,11 +147,13 @@ std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int 
 	// and a finer level than the numbered files fill in (mountains: level 0 model at LOD4,
 	// where the numbered files start at _lod_1). A family that differs is an assignment for a
 	// model the record no longer uses: the file-name match wins.
-	if (!mnam.empty() && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
+	const bool mnamFits = mnam.empty() || base.earlierModels.empty() || !lodModels ||
+		lodModels->fitsEarlier(base.model, base.earlierModels.front(), mnam, assets);
+	if (!mnam.empty() && mnamFits && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
 		return LodModelChoice{mnam, "MNAM"};
 	if (byName)
 		return byName;
-	if (!mnam.empty())
+	if (!mnam.empty() && mnamFits)
 		return LodModelChoice{mnam, "MNAM"};
 	return std::nullopt;
 }
@@ -159,6 +162,33 @@ bool objectLodCandidate(world::BaseKind k)
 {
 	using B = world::BaseKind;
 	return k == B::Static || k == B::MovableStatic || k == B::Tree || k == B::Activator || k == B::Furniture;
+}
+
+namespace {
+	uint64_t packCell(int x, int y)
+	{
+		return (uint64_t{static_cast<uint32_t>(x)} << 32) | static_cast<uint32_t>(y);
+	}
+
+	uint64_t packCell(std::array<int, 2> c) { return packCell(c[0], c[1]); }
+
+	std::array<int, 2> unpackCell(uint64_t k)
+	{
+		return {static_cast<int>(static_cast<uint32_t>(k >> 32)), static_cast<int>(static_cast<uint32_t>(k & 0xFFFFFFFFu))};
+	}
+
+	// Stray CK/engine origin markers placed at (0, 0, 0) (which sits ~5,900 u above Tamriel ground).
+	bool isExactOrigin(const world::Placement& r)
+	{
+		return std::abs(r.pos[0]) < 1.0f && std::abs(r.pos[1]) < 1.0f && std::abs(r.pos[2]) < 1.0f;
+	}
+}
+
+bool ChildWorldLod::includes(const world::Placement& r) const
+{
+	if (isExactOrigin(r))
+		return false;
+	return cells.empty() || cells.contains(packCell(r.cell()));
 }
 
 std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_t worldId)
@@ -170,29 +200,67 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 	const ParentTwins twins(model, parent, worldRefs(parent, {}));
 	for (auto& [id, c] : model.children(worldId)) {
 		ChildWorldLod w{c};
-		if (!(c->parentFlags & world::kParentUseLod)) {
-			r.push_back(w);
+		// Only merge child worldspaces that share both parent land and parent LOD (walled cities
+		// embedded in Tamriel like WhiterunWorld/SolitudeWorld/WindhelmWorld/RiftenWorld). Pocket
+		// or quest worlds with their own terrain or zero shared border twins at (0,0) must not
+		// project floating mountains/objects into the parent worldspace.
+		if ((c->parentFlags & (world::kParentUseLand | world::kParentUseLod)) != (world::kParentUseLand | world::kParentUseLod)) {
+			r.push_back(std::move(w));
 			continue;
 		}
+		std::unordered_set<uint64_t> populated;
+		std::unordered_set<uint64_t> twinCells;
 		for (auto& [rid, p] : c->refs) {
 			auto b = model.bases.find(p.base);
 			if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
 				continue;
 			++w.candidates;
-			w.twins += twins.contains(&p);
+			if (isExactOrigin(p))
+				continue;
+			const uint64_t ck = packCell(p.cell());
+			populated.insert(ck);
+			if (twins.contains(&p)) {
+				++w.twins;
+				twinCells.insert(ck);
+			}
 		}
-		w.merged = w.candidates == 0 || w.twins < w.candidates * kParentCopyShare;
-		r.push_back(w);
+		w.merged = w.candidates > 0 && w.twins > 0 && w.twins < w.candidates * kParentCopyShare;
+		if (w.merged) {
+			// Restrict merged child-world geometry to the 8-connected city footprint reachable from
+			// its parent-twin cells so stray mod/CK refs left in disconnected cells (e.g. (0,0)
+			// floating thousands of units above Whiterun Tundra) are never projected into the parent.
+			std::vector<uint64_t> queue(twinCells.begin(), twinCells.end());
+			w.cells = twinCells;
+			for (size_t qi = 0; qi < queue.size(); ++qi) {
+				const auto [cx, cy] = unpackCell(queue[qi]);
+				for (int dx = -1; dx <= 1; ++dx)
+					for (int dy = -1; dy <= 1; ++dy) {
+						if (dx == 0 && dy == 0)
+							continue;
+						const uint64_t nk = packCell(cx + dx, cy + dy);
+						if (populated.contains(nk) && w.cells.insert(nk).second)
+							queue.push_back(nk);
+					}
+			}
+			for (auto& [rid, p] : c->refs) {
+				auto b = model.bases.find(p.base);
+				if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
+					continue;
+				if (!w.includes(p))
+					++w.droppedOutliers;
+			}
+		}
+		r.push_back(std::move(w));
 	}
 	return r;
 }
 
-std::vector<const world::Worldspace*> mergedChildren(const world::WorldModel& model, uint32_t worldId)
+std::vector<ChildWorldLod> mergedChildren(const world::WorldModel& model, uint32_t worldId)
 {
-	std::vector<const world::Worldspace*> r;
+	std::vector<ChildWorldLod> r;
 	for (auto& w : childWorldLod(model, worldId))
 		if (w.merged)
-			r.push_back(w.world);
+			r.push_back(std::move(w));
 	return r;
 }
 
@@ -235,7 +303,7 @@ std::vector<std::pair<ChunkName, std::filesystem::path>> objectChunkFiles(const 
 	std::vector<std::pair<ChunkName, std::filesystem::path>> out;
 	std::error_code ec;
 	for (const auto& e : std::filesystem::directory_iterator(dir, ec))
-		if (auto c = parseChunkFileName(e.path().filename().string()); c && iequals(c->world, world))
+		if (auto c = parseChunkFileName(pathU8(e.path().filename())); c && iequals(c->world, world))
 			out.emplace_back(std::move(*c), e.path());
 	return out;
 }
@@ -502,6 +570,21 @@ float TreeBrightness::of(std::string_view shapeName) const
 	return 1.0f;
 }
 
+bool MeshCache::hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
+{
+	const auto* parts = dressed(path, fullModel, swaps);
+	if (!parts)
+		return true;
+	for (const auto& m : *parts) {
+		const std::string diffPath = texturesPath(m.material.textures[0]);
+		if (diffPath.empty() || diffPath.starts_with(kLodliteTextures))
+			continue;
+		if (!assets_.stamp(diffPath) || !isLoadableTexture(diffPath))
+			return true;
+	}
+	return false;
+}
+
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
 	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d, float tree3dMinHeight)
 {
@@ -545,16 +628,15 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 	return choice;
 }
 
-std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged)
+std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<ChildWorldLod>& merged)
 {
 	std::vector<ChunkRef> out;
-	auto add = [&](const world::Worldspace* w) {
-		for (auto& [id, r] : w->refs)
-			out.push_back({id, &r, w});
-	};
-	add(world);
-	for (auto* w : merged)
-		add(w);
+	for (auto& [id, r] : world->refs)
+		out.push_back({id, &r, world});
+	for (auto& m : merged)
+		for (auto& [id, r] : m.world->refs)
+			if (m.includes(r))
+				out.push_back({id, &r, m.world});
 	std::ranges::sort(out, {}, &ChunkRef::id);
 	return out;
 }
@@ -610,6 +692,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	if (r->flags & esp::RecFlag::Deleted) o.kind = K::Deleted;
 	else if (r->startsDisabled) o.kind = K::Disabled;
 	else if (r->switchable) o.kind = K::Switchable;
+	else if (world == req.world && r->isFullLod()) o.kind = K::FullLod;
 	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
 	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
@@ -619,6 +702,13 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 		o.model.clear();
 	}
 	else if (!meshes.get(o.model)) o.kind = K::MissingModel;
+	else if (base.kind == world::BaseKind::Tree && !generated && !base.model.empty() &&
+		meshes.hasMissingDiffuse(o.model, base.model, textureSwaps(*req.model, base))) {
+		// Shipped hybrid/3D tree _lod mesh expects a TexGen-only billboard texture not present in VFS:
+		// fall back to lodlite's baked tree impostor instead of drawing solid purple cards.
+		o.kind = K::Tree;
+		o.model.clear();
+	}
 	else if (isRockClutter(base) && meshes.size(o.model) * r->scale < kMinClutterSize) o.kind = K::SmallClutter;
 	return o;
 }
@@ -629,16 +719,18 @@ namespace {
 	std::vector<ChunkRef> collectChunkRefs(const ChunkRequest& req)
 	{
 		std::vector<ChunkRef> collected;
-		auto collect = [&](const world::Worldspace* w) {
+		auto collect = [&](const world::Worldspace* w, const ChildWorldLod* filter) {
 			for (auto& [id, r] : w->refs) {
+				if (filter && !filter->includes(r))
+					continue;
 				const auto c = r.cell();
 				if (c[0] >= req.x && c[0] < req.x + req.level && c[1] >= req.y && c[1] < req.y + req.level)
 					collected.push_back({id, &r, w});
 			}
 		};
-		collect(req.world);
-		for (auto* w : req.merged)
-			collect(w);
+		collect(req.world, nullptr);
+		for (auto& m : req.merged)
+			collect(m.world, &m);
 		std::ranges::sort(collected, {}, &ChunkRef::id);
 		return collected;
 	}
@@ -918,6 +1010,7 @@ const char* outcomeName(RefOutcome::Kind k)
 	case K::Tree: return "tree (to tree LOD)";
 	case K::Disabled: return "initially disabled";
 	case K::Switchable: return "enable parent (state changes in game)";
+	case K::FullLod: return "is full LOD (always drawn by engine)";
 	case K::Dynamic: return "dynamic (animated or quest-switched)";
 	case K::Deleted: return "deleted";
 	case K::Duplicate: return "duplicate of a parent-world ref";

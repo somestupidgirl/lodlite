@@ -40,7 +40,7 @@ namespace {
 		std::vector<std::pair<int, int>> cells;
 		std::error_code ec;
 		for (auto& e : fs::directory_iterator(out / standInFolder(world), ec)) {
-			const std::string n = e.path().stem().string();  // "<x>.<y>"
+			const std::string n = pathU8(e.path().stem());  // "<x>.<y>"
 			const size_t dot = n.find('.');
 			int x = 0, y = 0;
 			if (e.path().extension() != ".nif" || dot == std::string::npos)
@@ -74,8 +74,14 @@ bool ParentLodStandIns::contains(const world::Placement& ref, const world::BaseO
 {
 	if (base.model.empty())
 		return false;
-	auto [lo, hi] = byStem_.equal_range(modelStem(base.model) + "lod");
-	return std::any_of(lo, hi, [&](auto& e) { return dist2(*e.second, ref) < 64.0f * 64.0f; });
+	const std::string stem = modelStem(base.model);
+	auto [lo, hi] = byStem_.equal_range(stem + "lod");
+	if (std::any_of(lo, hi, [&](auto& e) { return dist2(*e.second, ref) < 64.0f * 64.0f; }))
+		return true;
+	// Also omit child-world refs duplicating a parent full model within 32 units (e.g. city
+	// gates/walls slightly nudged between Tamriel and WhiterunWorld by city overhauls).
+	auto [flo, fhi] = byStem_.equal_range(stem);
+	return std::any_of(flo, fhi, [&](auto& e) { return dist2(*e.second, ref) < 32.0f * 32.0f; });
 }
 
 namespace {
@@ -111,6 +117,11 @@ std::vector<nif::LodShape> childWorldGeometry(const std::vector<nif::LodShape>& 
 		s.name = src.name;
 		s.diffuse = src.diffuse;
 		s.normal = src.normal;
+		s.glow = src.glow;
+		s.softLighting = src.softLighting;
+		s.rimPower = src.rimPower;
+		s.clampMode = src.clampMode;
+		s.noSpecular = src.noSpecular;
 		s.flags1 = src.flags1;
 		s.flags2 = src.flags2;
 		copyLighting(s, src);

@@ -6,6 +6,12 @@
 #include <cstdio>
 #include <exception>
 #include <print>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace lodlite::cli;
 
@@ -74,7 +80,9 @@ namespace {
 
 }
 
-int main(int argc, char** argv)
+namespace {
+
+int runMain(int argc, char** argv)
 {
 	// Unbuffered: progress lines reach a redirected log as they are printed, so a stall is visible.
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -96,3 +104,32 @@ int main(int argc, char** argv)
 		}
 	return 1;
 }
+
+}  // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** wargv)
+{
+	SetConsoleOutputCP(CP_UTF8);
+	std::vector<std::string> storage;
+	storage.reserve(static_cast<size_t>(argc));
+	for (int i = 0; i < argc; ++i) {
+		const wchar_t* w = wargv[i];
+		const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+		std::string s(n > 1 ? static_cast<size_t>(n - 1) : 0, '\0');
+		if (n > 1)
+			WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+		storage.push_back(std::move(s));
+	}
+	std::vector<char*> argv;
+	argv.reserve(storage.size());
+	for (auto& s : storage)
+		argv.push_back(s.data());
+	return runMain(argc, argv.data());
+}
+#else
+int main(int argc, char** argv)
+{
+	return runMain(argc, argv);
+}
+#endif

@@ -254,9 +254,15 @@ namespace lodlite::lod
 			// of every ObjectLODRoot child at index >= 2.
 			RE::NiNode* Root()
 			{
+				// Wait until the player is in an exterior worldspace (after persistentCell has
+				// attached to TES::objRoot slot 2) instead of attaching on Frame 1 at the main menu.
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				if (!player || !player->GetWorldspace())
+					return nullptr;
 				auto* tes = RE::TES::GetSingleton();
 				RE::NiNode* objRoot = tes ? tes->objRoot : nullptr;
-				if (!objRoot)
+				// Slots 0 (BSTempNodeManager), 1 (TESWaterSystem), and 2 (persistentCell) must stay intact.
+				if (!objRoot || objRoot->GetChildren().size() < 3)
 					return nullptr;
 				if (!root_) {
 					root_.reset(RE::NiNode::Create(4));
@@ -304,7 +310,8 @@ namespace lodlite::lod
 				a_res.node->SetAppCulled(ShouldCullCopyForRef(entry.ref));
 				root->AttachChild(a_res.node.get(), true);
 				RE::NiUpdateData update{};
-				a_res.node->Update(update);
+				a_res.node->UpdateDownwardPass(update, 0);
+				RegisterWaterShapes(*a_res.node, entry.base, cell.world);
 				cell.nodes[a_index] = std::move(a_res.node);
 				stats_.longestAttachMs = std::max(stats_.longestAttachMs, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
 			}
@@ -340,6 +347,7 @@ namespace lodlite::lod
 					bool listed;
 					bool log;
 					std::size_t models;
+					std::size_t failed;
 					double ms;
 				};
 				std::vector<Hide> hides;
@@ -351,8 +359,11 @@ namespace lodlite::lod
 								if (auto& n = cell.nodes[i])
 									n->SetAppCulled(ShouldCullCopyForRef((*cell.entries)[i].ref));
 						}
-						if (!cell.hidden && cell.pending == 0 && cell.failed == 0)
-							hides.push_back({ cell.world, key, cell.generation, cell.x, cell.y, cell.entries != nullptr, !cell.logged, cell.nodes.size(),
+						// Hide once all queued refs for the cell have resolved even if some failed
+						// to load: keeping countdowns[cell] at {kUnset, 1} would permanently lock
+						// the cell's -LargeRef LOD over the real loaded cell inside uGrids.
+						if (!cell.hidden && cell.pending == 0)
+							hides.push_back({ cell.world, key, cell.generation, cell.x, cell.y, cell.entries != nullptr, !cell.logged, cell.nodes.size(), cell.failed,
 								std::chrono::duration<double, std::milli>(now - cell.started).count() });
 					}
 				}
@@ -367,8 +378,12 @@ namespace lodlite::lod
 							it->second.logged = true;
 						}
 					}
-					if (h.listed && h.log)
-						logger::info("ring: {},{} {} models in ({:.0f} ms), LOD hidden", h.x, h.y, h.models, h.ms);
+					if (h.listed && h.log) {
+						if (h.failed)
+							logger::info("ring: {},{} {} models in ({} failed, {:.0f} ms), LOD hidden", h.x, h.y, h.models, h.failed, h.ms);
+						else
+							logger::info("ring: {},{} {} models in ({:.0f} ms), LOD hidden", h.x, h.y, h.models, h.ms);
+					}
 				}
 			}
 

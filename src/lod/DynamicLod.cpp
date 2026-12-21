@@ -197,8 +197,10 @@ const std::vector<uint32_t>& DynamicModelIndex::copyCrcs(const std::string& mesh
 {
 	{
 		std::lock_guard lock(cache_->mutex);
-		if (auto it = cache_->crc.find(meshPath); it != cache_->crc.end())
+		if (auto it = cache_->crc.find(meshPath); it != cache_->crc.end()) {
+			(void)assets.copiesStamp(meshPath);  // ensure per-world dependency trackers record all-copies dep on cache hit
 			return it->second;
+		}
 	}
 	std::vector<uint32_t> crcs;
 	try {
@@ -257,7 +259,7 @@ nif::NifAnimationInfo DynamicModelIndex::inspect(const std::string& meshPath, co
 }
 
 DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world::Worldspace& world,
-	const std::vector<const world::Worldspace*>& merged, const LodModelIndex* lodModels,
+	const std::vector<ChildWorldLod>& merged, const LodModelIndex* lodModels,
 	const DynamicModelIndex& dynamicModels, const vfs::AssetSource& assets)
 {
 	DynamicSelection sel;
@@ -294,6 +296,8 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		if (base.model.empty() || isMarkerModel(base.model))
 			continue;
 		const bool isChildWorld = cr.world != &world;
+		if (!isChildWorld && r.isFullLod())
+			continue;
 		if (isChildWorld && r.alwaysPresent() && twins.contains(&r))
 			continue;
 

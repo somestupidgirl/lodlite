@@ -8,6 +8,8 @@
 #include "ModelShapes.h"
 #include "PbrPatcher.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -296,6 +298,11 @@ void FullModelMaterials::hashInputs(Fnv& h, const std::vector<nif::Mesh>& lod) c
 		const std::string diffuse = texturesPath(m.material.textures[0]);
 		if (diffuse.empty())
 			continue;
+		// Record diffuse/normal textures in AssetSource dependency trackers even when a texture is
+		// missing or not atlased (does not change chunkHash value).
+		(void)assets_.stamp(diffuse);
+		const std::string explicitNormal = texturesPath(m.material.textures[1]);
+		(void)assets_.stamp(explicitNormal.empty() ? normalOf(diffuse) : explicitNormal);
 		const TexGenRule* rule = texGen_ ? texGen_->find(diffuse) : nullptr;
 		const std::string pbr = pbrCounterpart(diffuse);
 		h.add(rule && texGenBuildable(*rule, *texGen_, assets_)).add(assets_.stamp(pbr) != 0).add(assets_.stamp(normalOf(pbr)) != 0);
@@ -334,46 +341,139 @@ std::set<TexGenTexture> FullModelMaterials::texGenTextures(const std::set<std::s
 }
 
 namespace {
+	using json = nlohmann::json;
+
+	float linearToSrgb(float v)
+	{
+		v = std::clamp(v, 0.0f, 1.0f);
+		return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+	}
+
+	void applyLinearLightingJson(const json& obj, PbrLodTone& tone)
+	{
+		if (!obj.is_object())
+			return;
+		if (auto it = obj.find("enableLinearLighting"); it != obj.end()) {
+			if (it->is_boolean())
+				tone.linearLighting = it->get<bool>();
+			else if (it->is_number_integer())
+				tone.linearLighting = it->get<int>() != 0;
+		}
+		if (auto it = obj.find("colorGamma"); it != obj.end() && it->is_number())
+			tone.colorGamma = std::clamp(it->get<float>(), 0.5f, 4.0f);
+		if (auto it = obj.find("vanillaDiffuseColorMult"); it != obj.end() && it->is_number())
+			tone.diffuseMult = std::clamp(it->get<float>(), 0.1f, 4.0f);
+	}
+
+	void readLinearLightingSettings(const vfs::AssetSource& assets, std::string_view path, PbrLodTone& tone, bool rootSection)
+	{
+		auto bytes = assets.read(path);
+		if (!bytes)
+			return;
+		auto j = json::parse(bytes->begin(), bytes->end(), nullptr, false);
+		if (j.is_discarded() || !j.is_object())
+			return;
+		if (rootSection) {
+			applyLinearLightingJson(j, tone);
+		} else if (auto it = j.find("Linear Lighting"); it != j.end()) {
+			applyLinearLightingJson(*it, tone);
+		}
+	}
+
 	struct PbrCopy {
 		uint64_t stamp = 0, content = 0;  // the source's stamp and bytes when its copy was written
 	};
 
-	std::string pbrManifestHeader(float gamma, uint32_t maxSize) { return std::format("pbrlod 2 gamma {} max {}", gamma, maxSize); }
+	struct PbrManifest {
+		std::string header;
+		bool current = false;
+		std::map<std::string, PbrCopy> entries;
+	};
 
-	// Source -> copy; empty when the manifest is missing or was written with other settings.
-	std::optional<std::map<std::string, PbrCopy>> readPbrManifest(const fs::path& out, float gamma, uint32_t maxSize)
+	std::string pbrManifestHeader(const PbrLodTone& tone, uint32_t maxSize)
+	{
+		return std::format("pbrlod 3 tone {} max {}", pbrLodToneTag(tone), maxSize);
+	}
+
+	// Reads pbrlod.manifest even when its header is from an older format or another tone, so
+	// previously written sources stay tracked and get refreshed instead of going stale.
+	std::optional<PbrManifest> readPbrManifest(const fs::path& out, const std::string* expectedHeader = nullptr)
 	{
 		std::ifstream in(out / "lodlite" / "pbrlod.manifest");
 		std::string line;
-		if (!std::getline(in, line) || line != pbrManifestHeader(gamma, maxSize))
+		if (!std::getline(in, line) || !line.starts_with("pbrlod "))
 			return std::nullopt;
-		std::map<std::string, PbrCopy> m;
+		PbrManifest m;
+		m.header = line;
+		m.current = !expectedHeader || line == *expectedHeader;
 		while (std::getline(in, line)) {
 			std::istringstream s(line);
 			PbrCopy c;
 			std::string path;
 			if (s >> std::hex >> c.stamp >> c.content && std::getline(s >> std::ws, path))
-				m[path] = c;
+				m.entries[path] = c;
 		}
 		return m;
 	}
 
-	void writePbrManifest(const fs::path& out, const std::map<std::string, PbrCopy>& copies, float gamma, uint32_t maxSize)
+	void writePbrManifest(const fs::path& out, const std::string& header, const std::map<std::string, PbrCopy>& copies)
 	{
-		std::string text = pbrManifestHeader(gamma, maxSize) + "\n";
+		std::string text = header + "\n";
 		for (auto& [p, c] : copies)
 			std::format_to(std::back_inserter(text), "{:016x} {:016x} {}\n", c.stamp, c.content, p);
 		replaceFile(out / "lodlite" / "pbrlod.manifest", text);
 	}
 }
 
-size_t removeUnusedPbrLodTextures(const fs::path& out, const std::set<std::string>& inUse, float gamma, uint32_t maxSize)
+PbrLodTone detectPbrLodTone(const vfs::AssetSource& assets)
 {
-	auto m = readPbrManifest(out, gamma, maxSize);
+	PbrLodTone tone;
+	readLinearLightingSettings(assets, "skse\\plugins\\communityshaders\\settingsdefault.json", tone, false);
+	readLinearLightingSettings(assets, "skse\\plugins\\communityshaders\\settingsuser.json", tone, false);
+	std::vector<std::string> overrides;
+	assets.listFiles("skse\\plugins\\communityshaders\\overrides", [&](const std::string& f) {
+		const std::string l = lower(f);
+		if (l.ends_with("linearlighting.json"))
+			overrides.push_back(f);
+	});
+	std::ranges::sort(overrides);
+	for (const auto& f : overrides)
+		readLinearLightingSettings(assets, f, tone, true);
+	return tone;
+}
+
+std::array<uint8_t, 256> pbrLodLut(const PbrLodTone& tone)
+{
+	std::array<uint8_t, 256> lut{};
+	for (int i = 0; i < 256; ++i) {
+		const float lin = i / 255.0f;
+		const float out = tone.linearLighting
+			? std::pow(std::clamp(lin / tone.diffuseMult, 0.0f, 1.0f), 1.0f / tone.colorGamma)
+			: std::clamp(tone.pbrScale * linearToSrgb(lin), 0.0f, 1.0f);
+		lut[i] = static_cast<uint8_t>(std::lround(255.0f * out));
+	}
+	return lut;
+}
+
+std::string pbrLodToneTag(const PbrLodTone& tone)
+{
+	if (!tone.linearLighting)
+		return std::format("srgb-{:.3f}", tone.pbrScale);
+	return std::format("ll-{:.3f}-{:.3f}", tone.colorGamma, tone.diffuseMult);
+}
+
+uint64_t pbrLodToneKey(const PbrLodTone& tone)
+{
+	return Fnv{}.str(pbrLodToneTag(tone)).h;
+}
+
+size_t removeUnusedPbrLodTextures(const fs::path& out, const std::set<std::string>& inUse)
+{
+	auto m = readPbrManifest(out);
 	if (!m)
 		return 0;
 	std::error_code ec;
-	const size_t n = std::erase_if(*m, [&](const auto& e) {
+	const size_t n = std::erase_if(m->entries, [&](const auto& e) {
 		const std::string path = pbrLodTexturePath(e.first);
 		if (inUse.contains(lower(path)))
 			return false;
@@ -381,30 +481,32 @@ size_t removeUnusedPbrLodTextures(const fs::path& out, const std::set<std::strin
 		return true;
 	});
 	if (n)
-		writePbrManifest(out, *m, gamma, maxSize);
+		writePbrManifest(out, m->header, m->entries);
 	return n;
 }
 
-bool pbrLodTexturesPresent(const fs::path& out, float gamma, uint32_t maxSize)
+bool pbrLodTexturesPresent(const fs::path& out, const PbrLodTone& tone, uint32_t maxSize)
 {
 	std::error_code ec;
 	if (!fs::exists(out / "lodlite" / "pbrlod.manifest", ec))
 		return true;
-	const auto m = readPbrManifest(out, gamma, maxSize);
-	return m && std::ranges::all_of(*m, [&](const auto& e) { return fs::exists(pathBelow(out, pbrLodTexturePath(e.first)), ec); });
+	const std::string header = pbrManifestHeader(tone, maxSize);
+	const auto m = readPbrManifest(out, &header);
+	return m && m->current && std::ranges::all_of(m->entries, [&](const auto& e) { return fs::exists(pathBelow(out, pbrLodTexturePath(e.first)), ec); });
 }
 
 PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const fs::path& out, render::Gpu* gpu,
-	unsigned threads, float gamma, uint32_t maxSize)
+	unsigned threads, const PbrLodTone& tone, uint32_t maxSize)
 {
 	PbrLodTextureStats st;
-	const auto old = readPbrManifest(out, gamma, maxSize).value_or(std::map<std::string, PbrCopy>{});
+	const std::string header = pbrManifestHeader(tone, maxSize);
+	const auto parsed = readPbrManifest(out, &header);
+	const bool manifestCurrent = parsed && parsed->current;
+	const auto& old = parsed ? parsed->entries : std::map<std::string, PbrCopy>{};
 	std::set<std::string> all = sources;
 	for (auto& [p, s] : old)
 		all.insert(p);
-	std::array<uint8_t, 256> lut{};
-	for (int i = 0; i < 256; ++i)
-		lut[i] = static_cast<uint8_t>(std::lround(255.0 * std::pow(i / 255.0, 1.0 / gamma)));
+	const std::array<uint8_t, 256> lut = pbrLodLut(tone);
 
 	// Each source on its own thread (saveDds takes the GPU one at a time); counted in source order after.
 	enum class Outcome { Gone, Unchanged, Written, Failed };
@@ -423,7 +525,7 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 		if (!stamp)
 			return;
 		const auto o = old.find(src);
-		const bool have = o != old.end() && fs::exists(dst, ec);
+		const bool have = manifestCurrent && o != old.end() && fs::exists(dst, ec);
 		if (have && o->second.stamp == stamp) {
 			r = {Outcome::Unchanged, o->second};
 			return;
@@ -467,7 +569,7 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 			++(r.outcome == Outcome::Written ? st.written : st.unchanged);
 		}
 	}
-	writePbrManifest(out, now, gamma, maxSize);
+	writePbrManifest(out, header, now);
 	return st;
 }
 

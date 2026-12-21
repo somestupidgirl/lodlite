@@ -43,6 +43,7 @@ namespace RecFlag {
 	constexpr uint32_t InitiallyDisabled = 0x800;  // REFR
 	constexpr uint32_t HasDistantLod = 0x8000;     // STAT
 	constexpr uint32_t VisibleWhenDistant = 0x8000;  // REFR
+	constexpr uint32_t IsFullLod = 0x10000;        // REFR: with Persistent, always rendered full 3D by engine ("Neverfade")
 	constexpr uint32_t Compressed = 0x40000;
 }
 

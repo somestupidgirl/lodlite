@@ -35,6 +35,10 @@ public:
 	// 3D tree LOD model for a full tree model: <name>_<CRC32>passthru_lod.nif whose CRC matches a
 	// copy of the full model, else <name>passthru_lod.nif; the same model at every level. Thread-safe.
 	std::optional<std::string> findTree3d(const std::string& fullModel, const vfs::AssetSource& assets) const;
+	// True when a LOD model found via an overridden earlier MODL still fits the winning fullModel
+	// (same geometry renamed by a patcher/snow variant, or bounding box overlaps/stays inside
+	// fullModel). Rejects stale vanilla LODs when a mod replaces a mesh with a different shape/size.
+	bool fitsEarlier(const std::string& fullModel, const std::string& earlierModel, const std::string& lodPath, const vfs::AssetSource& assets) const;
 
 	size_t names() const { return byName_.size(); }
 	size_t files() const { return files_; }

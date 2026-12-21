@@ -12,6 +12,9 @@
 #include "world/Model.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
 
 namespace lodlite::lod {
 
@@ -23,7 +26,25 @@ struct BosStats {
 	size_t skippedRandom = 0;
 };
 
-// Hash of every `*_SWAP.ini` file in Data root (name + stamp), for worldLodSharedKey.
+struct BosFileHash {
+	std::string file;
+	uint64_t stamp = 0;
+	uint64_t content = 0;
+};
+
+struct BosKeyResult {
+	uint64_t key = 0;
+	std::vector<BosFileHash> files;
+	std::vector<std::string> changedFiles;  // human-readable diff vs cached lodlite\bos.hashes
+	bool cacheStale = false;                // true if bos.hashes should be saved after a successful run
+};
+
+// Content hash of deterministic rules in every `*_SWAP.ini` file in Data root, using
+// `out\lodlite\bos.hashes` as a stamp->content memo so untouched files are never re-read.
+BosKeyResult bosSwapsKeyWithCache(const vfs::AssetSource& assets, const std::filesystem::path& out);
+void saveBosHashes(const std::filesystem::path& out, const std::vector<BosFileHash>& files);
+
+// Content hash of deterministic rules in every `*_SWAP.ini` file in Data root.
 uint64_t bosSwapsKey(const vfs::AssetSource& assets);
 
 // Applies deterministic BOS swaps in-place on `model`.

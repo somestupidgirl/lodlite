@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LodLite VERSION 0.5.2 LANGUAGES CXX)
+project(LodLite VERSION 0.6.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -88,6 +88,7 @@ add_executable(lodlite_cli
 	src/cli/TopPng.cpp
 	src/cli/VcProbe.cpp
 	src/cli/World.cpp
-	src/cli/WorldInputs.cpp)
+	src/cli/WorldInputs.cpp
+	src/cli/lodlite_cli.manifest)
 target_link_libraries(lodlite_cli PRIVATE lodlite_lod)
 target_link_options(lodlite_cli PRIVATE $<$<CONFIG:Release>:/PDBALTPATH:lodlite_cli.pdb>)

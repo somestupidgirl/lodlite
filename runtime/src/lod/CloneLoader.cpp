@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -20,8 +21,9 @@ namespace lodlite::lod
 	{
 		using Clock = std::chrono::steady_clock;
 
-		// Per-frame main-thread budget for delivering ready clones (attach + NiNode::Update)
-		// so cell transitions do not spike frame times.
+		// Per-frame main-thread budgets for detaching old clones and delivering ready clones
+		// so cell/world transitions do not spike frame times.
+		constexpr std::size_t kMaxDetachPerFrame = 64;
 		constexpr std::size_t kMaxDeliverPerFrame = 32;
 		constexpr double kMaxDeliverMsPerFrame = 2.0;
 
@@ -34,6 +36,9 @@ namespace lodlite::lod
 		struct CompletedJob
 		{
 			CloneResult result;
+			const RE::TESBoundObject* base = nullptr;
+			bool applyTextureSwaps = false;
+			std::function<bool()> isLive;
 			std::function<void(CloneResult)> onReady;
 		};
 
@@ -107,20 +112,37 @@ namespace lodlite::lod
 					std::thread([this] { Work(); }).detach();
 				}
 
-				// 1. Drain deferred scene-graph detaches strictly on the main thread after render.
-				std::vector<RE::NiPointer<RE::NiNode>> detaches;
-				{
-					std::lock_guard lock(detachMutex_);
-					detaches.swap(detaches_);
-				}
-				for (auto& n : detaches)
-					if (n && n->parent)
-						n->parent->DetachChild(n.get());
-
-				// 2. Deliver completed loads up to the per-frame budget.
+				// 1. Drain deferred scene-graph detaches strictly on the main thread after render, budgeted.
 				const auto t0 = Clock::now();
+				std::size_t detached = 0;
+				while (detached < kMaxDetachPerFrame) {
+					RE::NiPointer<RE::NiNode> n;
+					{
+						std::lock_guard lock(detachMutex_);
+						if (detaches_.empty())
+							break;
+						n = std::move(detaches_.front());
+						detaches_.pop_front();
+					}
+					if (n) {
+						UnregisterWaterShapes(*n);
+						if (n->parent)
+							n->parent->DetachChild(n.get());
+					}
+					++detached;
+					const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+					if (elapsedMs >= kMaxDeliverMsPerFrame)
+						break;
+				}
+
+				// 2. Deliver completed loads up to the remaining per-frame budget.
 				std::size_t delivered = 0;
 				while (delivered < kMaxDeliverPerFrame) {
+					if (delivered > 0 || detached > 0) {
+						const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+						if (elapsedMs >= kMaxDeliverMsPerFrame)
+							break;
+					}
 					CompletedJob done;
 					{
 						std::lock_guard lock(mutex_);
@@ -129,12 +151,11 @@ namespace lodlite::lod
 						done = std::move(ready_.front());
 						ready_.pop_front();
 					}
+					if (done.result.node && done.base && done.applyTextureSwaps && (!done.isLive || done.isLive()))
+						done.result.swappedShapes = ApplyTextureSwaps(*done.result.node, done.base);
 					if (done.onReady)
 						done.onReady(std::move(done.result));
 					++delivered;
-					const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-					if (elapsedMs >= kMaxDeliverMsPerFrame)
-						break;
 				}
 			}
 
@@ -165,8 +186,6 @@ namespace lodlite::lod
 					CloneResult res;
 					res.node = LoadCopy(job.req.model);
 					if (res.node && job.req.base) {
-						if (job.req.applyTextureSwaps)
-							res.swappedShapes = ApplyTextureSwaps(*res.node, job.req.base);
 						if (job.req.applyDirectionalMaterial) {
 							res.material = ApplyDirectionalMaterial(*res.node, job.req.base);
 							if ((res.material == DirectionalMaterial::kMultipass || res.material == DirectionalMaterial::kNoShape) &&
@@ -182,7 +201,7 @@ namespace lodlite::lod
 						continue;  // target vanished while loading: drop without bothering the main thread
 
 					std::lock_guard lock(mutex_);
-					ready_.push_back({ std::move(res), std::move(job.onReady) });
+					ready_.push_back({ std::move(res), job.req.base, job.req.applyTextureSwaps, std::move(job.req.isLive), std::move(job.onReady) });
 				}
 			}
 
@@ -196,7 +215,7 @@ namespace lodlite::lod
 			std::condition_variable wake_;
 
 			std::mutex detachMutex_;
-			std::vector<RE::NiPointer<RE::NiNode>> detaches_;
+			std::deque<RE::NiPointer<RE::NiNode>> detaches_;
 		};
 
 		Loader& Singleton()
@@ -250,6 +269,9 @@ namespace lodlite::lod
 		if (!swap || !swap->alternateTextures || swap->numAlternateTextures == 0)
 			return 0;
 
+		// Count geometries in the same preorder traversal as Skyrim's TESModelTextureSwap::Apply
+		// (1.6.1170 sub_1401E8A20) and pre-validate entries so a corrupt ESP with a null textureSet
+		// or a shader property with a null material cannot crash inside the engine function.
 		std::vector<RE::BSGeometry*> geoms;
 		RE::BSVisit::TraverseScenegraphGeometries(&a_copy, [&](RE::BSGeometry* a_geo) {
 			if (a_geo)
@@ -259,47 +281,31 @@ namespace lodlite::lod
 		if (geoms.empty())
 			return 0;
 
-		std::size_t swapped = 0;
+		std::size_t matched = 0;
 		for (std::uint32_t i = 0; i < swap->numAlternateTextures; ++i) {
 			const auto& alt = swap->alternateTextures[i];
-			if (!alt.textureSet || alt.name3D.empty())
+			if (alt.index3D == static_cast<std::uint32_t>(-1))
 				continue;
-
-			// Match by 3D index + name first (handles NIFs where several shapes share a name),
-			// then fall back to exact case-insensitive name match.
-			RE::BSGeometry* target = nullptr;
-			if (alt.index3D < geoms.size() && _stricmp(geoms[alt.index3D]->name.c_str(), alt.name3D.c_str()) == 0) {
-				target = geoms[alt.index3D];
-			} else {
-				for (auto* g : geoms) {
-					if (_stricmp(g->name.c_str(), alt.name3D.c_str()) == 0) {
-						target = g;
-						break;
-					}
-				}
+			if (!alt.textureSet)
+				return 0;  // sub_1401E8A20 calls BGSTextureSet::CreateBSShaderTextureSet without null-checking
+			if (alt.index3D < geoms.size()) {
+				auto* sp = geoms[alt.index3D]->GetGeometryRuntimeData().shaderProperty.get();
+				if (sp && (netimmerse_cast<RE::BSLightingShaderProperty*>(sp) || netimmerse_cast<RE::BSGrassShaderProperty*>(sp)) && !sp->material)
+					return 0;
+				++matched;
 			}
-			if (!target)
-				continue;
-
-			auto* shader = netimmerse_cast<RE::BSLightingShaderProperty*>(target->GetGeometryRuntimeData().shaderProperty.get());
-			if (!shader || !shader->material || shader->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
-				continue;
-			auto* oldMat = static_cast<RE::BSLightingShaderMaterialBase*>(shader->material);
-			auto* created = oldMat->Create();
-			if (!created)
-				continue;
-			auto* newMat = static_cast<RE::BSLightingShaderMaterialBase*>(created);
-			newMat->CopyMembers(oldMat);
-			newMat->OnLoadTextureSet(0, alt.textureSet);
-			shader->SetMaterial(newMat, true);
-			if (shader->material != newMat) {
-				delete newMat;
-				continue;
-			}
-			shader->SetupGeometry(target);
-			++swapped;
 		}
-		return swapped;
+		if (matched == 0)
+			return 0;
+
+		// TESModelTextureSwap::Apply (1.6.1170 sub_1401E8140, REL::ID 14837):
+		// Calls BGSTextureSet::CreateBSShaderTextureSet (ID 21361), clones shared materials via
+		// SetMaterial(mat, true), assigns textureSet, calls ClearTextures() + LoadTextureSet(0)
+		// (ID 106510 — required for both vanilla OnLoadTextureSet and Community Shaders TruePBR),
+		// handles NullTextureSet culling (kAppCulled), and runs SetupGeometry + FinishSetupGeometry.
+		static REL::Relocation<void (*)(RE::TESModelTextureSwap*, RE::NiAVObject*)> apply{ REL::ID(14837) };
+		apply(swap, &a_copy);
+		return matched;
 	}
 
 	std::size_t StartCloneAnimations(RE::NiAVObject* a_root, bool a_stripParticles)
@@ -402,6 +408,52 @@ namespace lodlite::lod
 	void QueueDetach(RE::NiPointer<RE::NiNode> a_node)
 	{
 		Singleton().EnqueueDetach(std::move(a_node));
+	}
+
+	std::size_t RegisterWaterShapes(RE::NiAVObject& a_root, RE::FormID a_baseId, RE::TESWorldSpace* a_world)
+	{
+		auto* ws = RE::TESWaterSystem::GetSingleton();
+		if (!ws)
+			return 0;
+
+		std::vector<RE::BSGeometry*> waterGeos;
+		RE::BSVisit::TraverseScenegraphGeometries(&a_root, [&](RE::BSGeometry* a_geo) {
+			if (a_geo && netimmerse_cast<RE::BSWaterShaderProperty*>(a_geo->GetGeometryRuntimeData().shaderProperty.get()))
+				waterGeos.push_back(a_geo);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		if (waterGeos.empty())
+			return 0;
+
+		RE::TESWaterForm* waterForm = nullptr;
+		if (auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(a_baseId)) {
+			if (auto* acti = base->As<RE::TESObjectACTI>())
+				waterForm = acti->waterForm;
+			if (!waterForm)
+				waterForm = base->GetWaterType();
+		}
+		if (!waterForm && a_world)
+			waterForm = a_world->worldWater ? a_world->worldWater : a_world->lodWater;
+		if (!waterForm)
+			waterForm = RE::TESForm::LookupByID<RE::TESWaterForm>(0x18);  // DefaultWater
+		if (!waterForm)
+			return 0;
+
+		for (auto* geo : waterGeos)
+			ws->AddWater(geo, waterForm, std::numeric_limits<float>::max(), nullptr, true, false);
+		return waterGeos.size();
+	}
+
+	void UnregisterWaterShapes(RE::NiAVObject& a_root)
+	{
+		auto* ws = RE::TESWaterSystem::GetSingleton();
+		if (!ws)
+			return;
+		RE::BSVisit::TraverseScenegraphGeometries(&a_root, [&](RE::BSGeometry* a_geo) {
+			if (a_geo && netimmerse_cast<RE::BSWaterShaderProperty*>(a_geo->GetGeometryRuntimeData().shaderProperty.get()))
+				ws->RemoveWater(a_geo);
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
 	}
 
 	std::size_t CloneLoaderQueued()

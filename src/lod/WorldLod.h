@@ -14,11 +14,13 @@
 #include "ObjectChunk.h"
 #include "TreeBillboards.h"
 #include "TreeImpostors.h"
+#include "vfs/TrackingAssetSource.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 
 namespace lodlite::render {
 class Gpu;
@@ -56,6 +58,7 @@ struct WorldLodInputs {
 	const world::Terrain* terrain = nullptr;  // clips object triangles under the ground (null: none)
 	const TexGenRules* texGen = nullptr;      // LOD textures stitched from current textures (null: LOD models' own)
 	const PbrPatcher* pbr = nullptr;          // PGLite's TruePBR rules on full models (null: PGLite not active)
+	std::optional<PbrLodTone> pbrTone;        // pre-detected CS PBR tone (avoids tracking SettingsUser.json in world deps)
 	const DynamicModelIndex* dynamicModels = nullptr;  // dynamic / animated / night-glow LOD index (null: disabled)
 	LodSettings settings;                     // chunk grid origin and extent (LODSettings\\<world>.lod; default: cell 0,0, unbounded)
 	// Seasons of Skyrim suffix (WIN, SPR, SUM, AUT; lod/Seasons) with the season's swaps already in
@@ -122,22 +125,46 @@ struct WorldLodChoices {
 	bool standIns = true;
 	const PbrPatcher* pbr = nullptr;
 	const TerrainLodConfig* terrain = nullptr;  // null: no terrain LOD (TerrainLod)
+	std::optional<uint64_t> bosKey;             // precomputed content-hashed BOS key (nullopt: compute on demand)
 };
-// The plugins (name and stamp, load order; generated LOD plugins left out), every file below
-// meshes\, textures\, dyndolod\ and lodsettings\ except lodlite's own outputs, the config and the choices.
-// Split in two so a run over many worlds lists the files once: the shared part, then per world.
+// The plugins (name and stamp, load order; generated LOD plugins left out), LOD discovery
+// assets (archives, dyndolod\, lodsettings\, loose LOD NIFs/DDSs), BOS content hash, config
+// and choices; paired with per-world recorded asset dependencies (lodlite\<world>.deps).
+// Split in two so a run over many worlds computes the shared part once, then per world.
+// Sub-hashes that compose worldLodSharedKey, stored alongside the combined key in
+// lodlite\<world>.inputs so logs can report which input group triggered a recheck.
+struct WorldLodKeyParts {
+	uint64_t version = 0;
+	uint64_t plugins = 0;
+	uint64_t assets = 0;
+	uint64_t texGen = 0;
+	uint64_t pbr = 0;
+	uint64_t bos = 0;
+	uint64_t terrain = 0;
+	uint64_t options = 0;
+};
+WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
+uint64_t worldLodSharedKey(const WorldLodKeyParts& parts);
 uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
 uint64_t worldLodInputsKey(uint64_t sharedKey, std::string_view worldEditorId);
-// The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
-// and stitched texture copies.
-// seasons: the seasonal outputs the build writes for the world (Seasons of Skyrim), checked too.
+// A seasonal output the build writes for the world (Seasons of Skyrim): checked as the default ones are.
 struct SeasonOutputs {
 	std::string suffix;
 	bool objects = true, terrain = true;
 };
+// Empty when the last complete build had this key, its recorded asset dependencies still match
+// (when assets is given), and its outputs are in place, seasons' included; otherwise a short
+// human-readable reason.
+std::string worldLodRebuildReason(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs,
+	const WorldLodKeyParts* parts = nullptr, const vfs::AssetSource* assets = nullptr, const std::vector<std::string>* bosChanged = nullptr,
+	const std::vector<SeasonOutputs>& seasons = {});
+// The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
+// and stitched texture copies.
 bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs, const std::vector<SeasonOutputs>& seasons = {});
-void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key);
+void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr);
+void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldEditorId, const std::vector<vfs::AssetDep>& deps, bool mergeExisting = false);
 std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs
+std::string depsPath(std::string_view worldEditorId);    // lodlite\<world>.deps
 
 // Deletes every output of a world (chunks, tree list, atlas pages, ring and stand-in lists,
 // manifest) from the output folder: for a world that no longer gets its LOD from lodlite.

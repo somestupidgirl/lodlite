@@ -58,6 +58,9 @@ public:
 	// True when the DDS at Data-relative 'path' is in a format Skyrim SE can load directly (or is
 	// lodlite's own generated texture / absent, which is handled separately). Memoized per path.
 	bool isLoadableTexture(const std::string& path);
+	// True when any shape of the dressed model names a non-lodlite diffuse texture that is missing
+	// from VFS or unloadable (used to reject broken tree _lod meshes that expect TexGen output).
+	bool hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps = {});
 
 private:
 	const vfs::AssetSource& assets_;
@@ -168,7 +171,8 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 std::optional<float> modelTop(const std::string& meshPath, MeshCache& meshes);
 
 // Every ref of a world and its merged child worlds, sorted by FormID.
-std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<const world::Worldspace*>& merged);
+struct ChildWorldLod;
+std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<ChildWorldLod>& merged);
 
 // Child-world refs that repeat a parent-world ref (same model, within 8 units): cities often
 // place their walls in both worlds; LOD draws them once. Built from the refs at hand (a
@@ -198,20 +202,24 @@ bool objectLodCandidate(world::BaseKind kind);
 inline constexpr double kParentCopyShare = 0.1;
 struct ChildWorldLod {
 	const world::Worldspace* world = nullptr;
-	size_t candidates = 0;  // always-present refs with an object-LOD base kind and a model
-	size_t twins = 0;       // of those, refs that repeat a parent ref
-	bool merged = false;    // shown through the parent's LOD
+	size_t candidates = 0;       // always-present refs with an object-LOD base kind and a model
+	size_t twins = 0;            // of those, refs that repeat a parent ref
+	size_t droppedOutliers = 0;  // always-present object-LOD refs outside the city's connected cells (or at exact origin)
+	std::unordered_set<uint64_t> cells;  // packed cell keys reachable (8-connected) from twin cells
+	bool merged = false;         // shown through the parent's LOD
+
+	bool includes(const world::Placement& r) const;
 };
 std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_t worldId);
-// The merged children of childWorldLod.
-std::vector<const world::Worldspace*> mergedChildren(const world::WorldModel& model, uint32_t worldId);
+// The merged children of childWorldLod (with their connected city-cell footprints).
+std::vector<ChildWorldLod> mergedChildren(const world::WorldModel& model, uint32_t worldId);
 
 struct ChunkRequest {
 	const world::WorldModel* model = nullptr;
 	const world::Worldspace* world = nullptr;
 	// Child worldspaces shown through this world's LOD (world::kParentUseLod). Their refs are
-	// added unless the parent has the same model at the same place.
-	std::vector<const world::Worldspace*> merged;
+	// added unless outside the city's connected cells or duplicating a parent ref.
+	std::vector<ChildWorldLod> merged;
 	const LodModelIndex* lodModels = nullptr;  // file-name matches; preferred over MNAM
 	const vfs::AssetSource* assets = nullptr;    // for CRC checks of full models and missing textures (ChunkStats)
 	int level = 4, x = 0, y = 0;
@@ -255,7 +263,7 @@ inline constexpr float kWaterClipDepth = 128.0f;
 
 // What happened to one reference in the chunk (for the build report).
 struct RefOutcome {
-	enum class Kind : uint8_t { Built, NoLodModel, MissingModel, Tree, Disabled, Switchable, Dynamic, Deleted, Duplicate, SmallClutter };
+	enum class Kind : uint8_t { Built, NoLodModel, MissingModel, Tree, Disabled, Switchable, FullLod, Dynamic, Deleted, Duplicate, SmallClutter };
 	uint32_t id = 0;
 	const world::Placement* ref = nullptr;
 	const world::BaseObject* base = nullptr;  // null for Deleted refs whose base is not a static

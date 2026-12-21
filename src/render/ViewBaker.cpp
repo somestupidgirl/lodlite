@@ -20,11 +20,13 @@ cbuffer ViewCB : register(b0) {
 	float4 vRight, vUp, vDir;
 	float4 rect;   // left, right, bottom, top
 	float4 range;  // near, far
+	float4 crownLo, crownHi;          // leaf crown AABB in model space
+	float4 crownCentre, crownRadius;  // leaf crown centre & half-extents in model space
 };
 cbuffer MatCB : register(b1) {
 	float alphaRef; uint flags; float2 uvScale;
 	float2 uvOffset; float greenSign; float pbrGamma;
-	float lightAmbient; float lightDirect; float2 matPad;
+	float lightAmbient; float lightDirect; float crownNormalBlend; float matPad;
 };
 Texture2D diffuseTex : register(t0);
 Texture2D normalTex : register(t1);
@@ -33,7 +35,7 @@ SamplerState samp : register(s0);
 static const uint kAlphaTest = 1, kVertexColor = 2, kVertexAlpha = 4, kNormalMap = 8, kModelSpace = 16, kHasNormals = 32;
 
 struct VSIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR0; float shade : TEXCOORD1; };
-struct PSIn { float4 sv : SV_Position; float3 cam : TEXCOORD1; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR0; float shade : TEXCOORD2; };
+struct PSIn { float4 sv : SV_Position; float3 cam : TEXCOORD1; float3 wpos : TEXCOORD3; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR0; float shade : TEXCOORD2; };
 
 // Camera space: x right, y up, z toward the camera.
 float3 toCam(float3 v) { return float3(dot(v, vRight.xyz), dot(v, vUp.xyz), -dot(v, vDir.xyz)); }
@@ -44,6 +46,7 @@ PSIn vs(VSIn i) {
 	o.sv = float4((c.x - rect.x) / (rect.y - rect.x) * 2 - 1, (c.y - rect.z) / (rect.w - rect.z) * 2 - 1,
 		(-c.z - range.x) / (range.y - range.x), 1);
 	o.cam = c;
+	o.wpos = i.pos;
 	o.nrm = toCam(i.nrm);
 	o.uv = i.uv * uvScale + uvOffset;
 	o.col = i.col;
@@ -61,27 +64,62 @@ PSOut ps(PSIn i) {
 	float3 rgb = d.rgb;
 	if (pbrGamma > 0) rgb = pow(max(rgb, 0), 1 / pbrGamma);
 	if (flags & kVertexColor) rgb *= i.col.rgb;
-	rgb *= i.shade;
+	// Crown occlusion and directional light are linear-light factors; rgb is gamma-encoded
+	// (sRGB for vanilla textures, 1/pbrGamma for PBR), so convert factors to gamma space.
+	const float invGamma = pbrGamma > 0 ? (1.0 / pbrGamma) : (1.0 / 2.2);
+	if (i.shade < 1.0) rgb *= pow(max(i.shade, 0), invGamma);
 
 	float3 dpx = ddx(i.cam), dpy = ddy(i.cam);
 	float3 geo = normalize(-cross(dpx, dpy));  // faces the camera (pixel y runs down)
 	float3 n = (flags & kHasNormals) ? normalize(i.nrm) : geo;
-	if (dot(n, geo) < 0) n = -n;  // back side of a two-sided card
+	// Face the camera without flipping upward-biased foliage normals into the ground (matching
+	// Skyrim's TREE_ANIM shader, which mirrors only view-space Z).
+	if (n.z < 0) n.z = -n.z;
 	if (flags & kNormalMap) {
 		float3 t = normalTex.Sample(samp, i.uv).xyz * 2 - 1;
 		if (flags & kModelSpace) {
 			n = normalize(toCam(t));
 		} else {
-			// Cotangent frame from screen derivatives: no vertex tangents needed.
+			// Exact screen-space tangent frame: dP/dU, dP/dV from UV derivatives,
+			// orthonormalized to n (sign-correct for D3D y-down screen derivatives).
 			float2 duvx = ddx(i.uv), duvy = ddy(i.uv);
-			float3 p2 = cross(dpy, n), p1 = cross(n, dpx);
-			float3 T = p2 * duvx.x + p1 * duvy.x;
-			float3 B = p2 * duvx.y + p1 * duvy.y;
-			float s = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
-			n = normalize(T * s * t.x + B * s * t.y * greenSign + n * t.z);
+			float det = duvx.x * duvy.y - duvx.y * duvy.x;
+			if (abs(det) > 1e-12) {
+				float inv = 1.0 / det;
+				float3 T = (dpx * duvy.y - dpy * duvx.y) * inv;
+				float3 B = (dpy * duvx.x - dpx * duvy.x) * inv;
+				T -= n * dot(T, n);
+				B -= n * dot(B, n);
+				float tl = dot(T, T), bl = dot(B, B);
+				if (tl > 1e-12 && bl > 1e-12) {
+					T *= rsqrt(tl);
+					B *= rsqrt(bl);
+					// Reconstruct unit Z when a normal map's blue channel is low/crushed.
+					t.z = max(t.z, sqrt(saturate(1.0 - dot(t.xy, t.xy))));
+					n = normalize(T * t.x + B * (t.y * greenSign) + n * t.z);
+				}
+			}
 		}
 	}
-	rgb *= lightAmbient + lightDirect * saturate(dot(n, float3(vRight.z, vUp.z, -vDir.z)));  // world up in camera space
+	if (crownNormalBlend > 0) {
+		// Smooth 3D crown-envelope normal: radially outward from the trunk axis with a gentle
+		// upward tilt that rises toward the top of the crown, preventing inverted spire cards
+		// or overly sky-facing lower umbrella cards from causing two-tone lighting.
+		float2 h = i.wpos.xy - crownCentre.xy;
+		float rCore = 0.15 * max(crownRadius.x, crownRadius.y);
+		float2 hUnit = h * rsqrt(dot(h, h) + rCore * rCore);
+		float tH = saturate((i.wpos.z - crownLo.z) / max(crownHi.z - crownLo.z, 1.0));
+		float3 macroWorld = normalize(float3(hUnit * 0.90, 0.20 + 0.28 * tH));
+		float3 macroCam = toCam(macroWorld);
+		if (macroCam.z < 0) macroCam.z = -macroCam.z;
+		n = normalize(lerp(n, macroCam, crownNormalBlend));
+	}
+	if (n.z < 0.20) {
+		n.z = 0.20;
+		n = normalize(n);
+	}
+	float light = lightAmbient + lightDirect * saturate(dot(n, float3(vRight.z, vUp.z, -vDir.z)));  // world up in camera space
+	if (light != 1.0) rgb *= pow(max(light, 0), invGamma);
 	PSOut o;
 	o.color = float4(rgb, 1);
 	o.normal = float4(n * 0.5 + 0.5, 1);
@@ -102,13 +140,14 @@ PSOut ps(PSIn i) {
 	};
 	struct ViewCB {
 		float right[4], up[4], dir[4], rect[4], range[4];
+		float crownLo[4], crownHi[4], crownCentre[4], crownRadius[4];
 	};
 	struct MatCB {
 		float alphaRef;
 		uint32_t flags;
 		float uvScale[2], uvOffset[2];
 		float greenSign, pbrGamma;
-		float lightAmbient, lightDirect, pad[2];
+		float lightAmbient, lightDirect, crownNormalBlend, pad;
 	};
 
 	float dot(const Vec3& a, const Vec3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -304,6 +343,7 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 		ID3D11ShaderResourceView* normal;
 	};
 	std::vector<Draw> draws;
+	const CrownInfo crown = crownBounds(meshes);
 	const auto shades = crownShade(meshes, cfg.crownOcclusion);
 	for (size_t mi = 0; mi < meshes.size(); ++mi) {
 		const auto& m = meshes[mi];
@@ -349,6 +389,7 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 		d.mat.pbrGamma = nif::isPbrTexture(mt.textures[0]) ? cfg.pbrAlbedoGamma : 0.0f;
 		d.mat.lightAmbient = cfg.lightAmbient;
 		d.mat.lightDirect = cfg.lightDirect;
+		d.mat.crownNormalBlend = (crown.valid && isLeafMesh(mt)) ? cfg.crownNormalBlend : 0.0f;
 		d.diffuse = s_->texture(mt.textures[0]);
 		d.normal = s_->texture(mt.textures[1]);
 		if (d.normal)
@@ -441,7 +482,9 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 
 		const Vec3 r = v.right();
 		ViewCB vc{{r[0], r[1], r[2], 0}, {v.up[0], v.up[1], v.up[2], 0}, {v.dir[0], v.dir[1], v.dir[2], 0},
-			{rc.left, rc.right, rc.bottom, rc.top}, {rc.zNear, rc.zFar, 0, 0}};
+			{rc.left, rc.right, rc.bottom, rc.top}, {rc.zNear, rc.zFar, 0, 0},
+			{crown.lo[0], crown.lo[1], crown.lo[2], 0}, {crown.hi[0], crown.hi[1], crown.hi[2], 0},
+			{crown.centre[0], crown.centre[1], crown.centre[2], 0}, {crown.radius[0], crown.radius[1], crown.radius[2], 0}};
 		ctx->UpdateSubresource(s_->viewCb.Get(), 0, nullptr, &vc, 0, 0);
 		for (auto& d : draws) {
 			ctx->UpdateSubresource(s_->matCb.Get(), 0, nullptr, &d.mat, 0, 0);

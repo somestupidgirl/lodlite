@@ -18,7 +18,7 @@ std::unordered_set<uint32_t> ringRefs(const world::WorldModel& model, const worl
 		if (exclude && exclude->contains(id))
 			continue;
 		const auto r = world.refs.find(id);
-		if (r == world.refs.end() || !r->second.alwaysPresent())
+		if (r == world.refs.end() || !r->second.alwaysPresent() || r->second.isFullLod())
 			continue;
 		const auto b = model.bases.find(r->second.base);
 		if (b != model.bases.end() && !b->second.model.empty())

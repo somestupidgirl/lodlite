@@ -1,5 +1,6 @@
 #include "vfs/Bsa.h"
 #include "vfs/AssetSource.h"
+#include "util/Files.h"
 
 #include <cstring>
 #include <lz4frame.h>
@@ -22,7 +23,7 @@ namespace {
 std::optional<Bsa> Bsa::open(const std::filesystem::path& path)
 {
 	Bsa a;
-	a.name_ = path.filename().string();
+	a.name_ = pathU8(path.filename());
 	a.file_ = MappedFile(path);
 	auto b = a.file_.bytes();
 	if (!a.file_.ok() || b.size() < 36 || std::memcmp(b.data(), "BSA\0", 4) != 0)

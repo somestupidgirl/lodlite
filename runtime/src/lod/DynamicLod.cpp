@@ -358,7 +358,8 @@ namespace lodlite::lod
 					update.time = animTime_;
 					update.flags.set(RE::NiUpdateData::Flag::kDirty);
 				}
-				a_res.node->Update(update);
+				a_res.node->UpdateDownwardPass(update, 0);
+				RegisterWaterShapes(*a_res.node, e.base, currentWorld_);
 				it->second.node = std::move(a_res.node);
 				it->second.animated = anim;
 				++loadedTotal_;

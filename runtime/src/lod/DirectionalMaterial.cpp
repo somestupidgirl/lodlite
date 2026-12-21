@@ -14,7 +14,20 @@ namespace lodlite::lod
 	DirectionalMaterial ApplyDirectionalMaterial(RE::NiAVObject& a_copy, const RE::TESBoundObject* a_base)
 	{
 		const auto* stat = a_base ? a_base->As<RE::TESObjectSTAT>() : nullptr;
-		const auto* material = stat ? stat->data.materialObj : nullptr;
+		if (!stat)
+			return DirectionalMaterial::kNone;
+
+		// TESObjectREFR::Load3D (1.6.1170 sub_1402E3970): snow statics (DNAM kConsideredSnow) get
+		// shader flag bit 30 (kSoftEffect / BaseObjectIsSnow) on every geometry's shader property.
+		if (stat->IsSnowObject()) {
+			RE::BSVisit::TraverseScenegraphGeometries(&a_copy, [](RE::BSGeometry* a_geometry) {
+				if (auto* shader = a_geometry->GetGeometryRuntimeData().shaderProperty.get())
+					shader->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kSoftEffect, true);
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+
+		const auto* material = stat->data.materialObj;
 		if (!material)
 			return DirectionalMaterial::kNone;
 		const auto& d = material->directionalData;

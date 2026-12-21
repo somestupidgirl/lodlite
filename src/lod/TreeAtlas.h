@@ -18,8 +18,9 @@ struct AtlasRect {
 class TreeAtlas {
 public:
 	// Shelf-packs every view of 'trees' into an atlas 'width' wide; the height is rounded up
-	// to a power of two. Throws when it would be taller than maxHeight.
-	static TreeAtlas pack(const std::vector<const TreeImpostor*>& trees, uint32_t width = 4096, uint32_t maxHeight = 8192);
+	// to a power of two. When allowDownscale is false, throws if taller than maxHeight; when
+	// true, uniformly scales views down just enough to fit within width x maxHeight.
+	static TreeAtlas pack(const std::vector<const TreeImpostor*>& trees, uint32_t width = 4096, uint32_t maxHeight = 8192, bool allowDownscale = false);
 
 	// UV rectangle of one view; nullptr when the tree is not in the atlas.
 	const AtlasRect* rect(const TreeImpostor& tree, size_t view) const;

@@ -35,7 +35,7 @@ struct ImpostorBakeConfig {
 	render::BakeSettings image = [] {
 		render::BakeSettings s;
 		s.maxSize = 96;
-		s.pbrAlbedoGamma = kPbrLodGamma;
+		s.pbrAlbedoGamma = 1.5f;
 		s.coverageThreshold = 0;
 		return s;
 	}();

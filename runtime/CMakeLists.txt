@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(lodlite VERSION 0.5.2 LANGUAGES CXX)
+project(lodlite VERSION 0.6.6 LANGUAGES CXX)
 
 # lodlite in game: engine fixes LOD depends on, stand-ins (and later the runtime LOD build). AE only, like LOD Probe.
 set(CMAKE_CXX_STANDARD 23)

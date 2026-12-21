@@ -75,7 +75,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 5, 2, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 6, 6, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -173,21 +173,41 @@ class Lodlite(mobase.IPluginTool):
         self._preflight(mod, force_warn=False)
         return self._run_cli(mod, force=False, for_launch=True)
 
+    def _has_runtime_dll(self, runtime_mod: str) -> bool:
+        """True if lodlite.dll is active under the configured runtime_mod, any enabled mod, overwrite, or Data."""
+        mods = self._org.modList()
+        if runtime_mod and (mods.state(runtime_mod) & mobase.ModState.ACTIVE):
+            return True
+        mods_root = Path(self._org.modsPath()) if self._org.modsPath() else None
+        if mods_root is not None:
+            for m in mods.allMods():
+                if not (mods.state(m) & mobase.ModState.ACTIVE):
+                    continue
+                if (mods_root / m / "SKSE" / "Plugins" / "lodlite.dll").is_file():
+                    return True
+        overwrite = self._org.overwritePath()
+        if overwrite and (Path(overwrite) / "SKSE" / "Plugins" / "lodlite.dll").is_file():
+            return True
+        game = self._org.managedGame()
+        if game is not None:
+            data_dir = game.dataDirectory().absolutePath()
+            if data_dir and (Path(data_dir) / "SKSE" / "Plugins" / "lodlite.dll").is_file():
+                return True
+        return False
+
     def _preflight(self, output_mod: str, force_warn: bool) -> None:
-        """Warns once per MO2 session about mismatched runtime DLL or conflicting LOD outputs winning over ours."""
+        """Warns once per MO2 session about missing runtime DLL or conflicting LOD outputs winning over ours."""
         if self._warned_preflight and not force_warn:
             return
         mods = self._org.modList()
         warnings: List[str] = []
 
         runtime_mod = str(self._setting("runtime_mod") or "").strip()
-        if runtime_mod:
-            rstate = mods.state(runtime_mod)
-            if not (rstate & mobase.ModState.ACTIVE):
-                warnings.append(
-                    f'- Runtime SKSE mod "{runtime_mod}" is disabled or missing: mid-ring landmarks, city stand-ins, '
-                    "and dynamic/animated LOD will not load in game."
-                )
+        if not self._has_runtime_dll(runtime_mod):
+            warnings.append(
+                "- Runtime SKSE plugin (SKSE\\Plugins\\lodlite.dll) is disabled or missing: mid-ring landmarks, "
+                "city stand-ins, and dynamic/animated LOD will not load in game."
+            )
 
         out_prio = mods.priority(output_mod)
         conflict_tokens = ("dyndolod output", "xlodgen output", "pengulod - object", "pengulod - terrain", "anvillod")
@@ -290,7 +310,7 @@ class Lodlite(mobase.IPluginTool):
         dialog = QProgressDialog("Reading the load order...", "Skip" if for_launch else "Cancel", 0, 0, self._parent())
         dialog.setWindowTitle("lodlite: updating distant LOD")
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
-        dialog.setMinimumDuration(2500 if for_launch else 0)  # avoids flashing on a ~1.5 s up-to-date launch
+        dialog.setMinimumDuration(3000 if for_launch else 0)  # avoids flashing on a ~1.5-2.5 s up-to-date launch
         dialog.setMinimumWidth(560)
         progress = Progress()
         lines: List[str] = []

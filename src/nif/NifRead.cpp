@@ -346,7 +346,13 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 		shader->shaderFlags2 = s.flags2;
 		shader->softlighting = s.softLighting;
 		shader->rimlightPower = s.rimPower;
-		shader->textureClampMode = 3;
+		shader->textureClampMode = s.clampMode;
+		if (s.noSpecular) {
+			shader->emissiveMultiple = 0.0f;
+			shader->specularColor = Vector3(0.0f, 0.0f, 0.0f);
+			shader->specularStrength = 0.0f;
+			shader->glossiness = 80.0f;
+		}
 		shader->textureSetRef.index = texsetId;
 		const uint32_t shaderId = hdr.AddBlock(std::move(shader));
 		shape->ShaderPropertyRef()->index = shaderId;
@@ -419,7 +425,13 @@ std::vector<uint8_t> writeStaticModel(const std::vector<LodShape>& shapes, const
 		shader->shaderFlags2 = s.flags2 & ~kLodShaderFlags2;
 		shader->softlighting = s.softLighting;
 		shader->rimlightPower = s.rimPower;
-		shader->textureClampMode = 3;
+		shader->textureClampMode = s.clampMode;
+		if (s.noSpecular) {
+			shader->emissiveMultiple = 0.0f;
+			shader->specularColor = Vector3(0.0f, 0.0f, 0.0f);
+			shader->specularStrength = 0.0f;
+			shader->glossiness = 80.0f;
+		}
 		shader->textureSetRef.index = texsetId;
 		shape->ShaderPropertyRef()->index = hdr.AddBlock(std::move(shader));
 		if (s.name.find("passthru") != std::string::npos) {

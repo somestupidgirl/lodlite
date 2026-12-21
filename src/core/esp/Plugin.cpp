@@ -1,4 +1,5 @@
 #include "esp/Plugin.h"
+#include "util/Files.h"
 #include "util/Text.h"
 
 #include <zlib.h>
@@ -85,7 +86,7 @@ std::optional<Plugin> Plugin::open(const std::filesystem::path& path, std::strin
 	p.master_ = flags & RecFlag::Master;
 	p.light_ = flags & RecFlag::Light;
 	p.localized_ = flags & RecFlag::Localized;
-	const auto ext = lower(path.extension().string());
+	const auto ext = lower(pathU8(path.extension()));
 	if (ext == ".esl") {
 		p.light_ = true;
 		p.master_ = true;

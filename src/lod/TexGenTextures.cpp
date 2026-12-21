@@ -56,12 +56,9 @@ namespace {
 
 	class Builder {
 	public:
-		Builder(const TexGenRules& rules, const vfs::AssetSource& assets, uint32_t base, uint32_t maxSize)
-			: rules_(rules), assets_(assets), base_(base), maxSize_(maxSize)
-		{
-			for (int i = 0; i < 256; ++i)
-				pbrLut_[i] = static_cast<uint8_t>(std::lround(255.0 * std::pow(i / 255.0, 1.0 / kPbrLodGamma)));
-		}
+		Builder(const TexGenRules& rules, const vfs::AssetSource& assets, const PbrLodTone& tone, uint32_t base, uint32_t maxSize)
+			: rules_(rules), assets_(assets), pbrLut_(pbrLodLut(tone)), base_(base), maxSize_(maxSize)
+		{}
 
 		void key(Fnv& h, const TexGenRule& r, bool pbr, int depth = 0) const
 		{
@@ -183,31 +180,42 @@ bool texGenBuildable(const TexGenRule& rule, const TexGenRules& rules, const vfs
 }
 
 namespace {
-	std::string texGenManifestHeader(uint32_t baseSize, uint32_t maxSize) { return std::format("texgen 1 base {} max {} gamma {}", baseSize, maxSize, kPbrLodGamma); }
+	struct TexGenManifest {
+		std::string header;
+		bool current = false;
+		std::map<TexGenTexture, uint64_t> entries;
+	};
 
-	// Texture -> key of its rule and sources when written; nullopt when the manifest is missing or
-	// was written with other settings.
-	std::optional<std::map<TexGenTexture, uint64_t>> readTexGenManifest(const fs::path& out, uint32_t baseSize, uint32_t maxSize)
+	std::string texGenManifestHeader(const PbrLodTone& tone, uint32_t baseSize, uint32_t maxSize)
+	{
+		return std::format("texgen 2 base {} max {} tone {}", baseSize, maxSize, pbrLodToneTag(tone));
+	}
+
+	// Reads texgen.manifest even when its header is from an older format or another tone, so
+	// previously stitched textures stay tracked and get refreshed instead of going stale.
+	std::optional<TexGenManifest> readTexGenManifest(const fs::path& out, const std::string* expectedHeader = nullptr)
 	{
 		std::ifstream in(out / "lodlite" / "texgen.manifest");
 		std::string line;
-		if (!std::getline(in, line) || line != texGenManifestHeader(baseSize, maxSize))
+		if (!std::getline(in, line) || !line.starts_with("texgen "))
 			return std::nullopt;
-		std::map<TexGenTexture, uint64_t> m;
+		TexGenManifest m;
+		m.header = line;
+		m.current = !expectedHeader || line == *expectedHeader;
 		while (std::getline(in, line)) {
 			std::istringstream s(line);
 			uint64_t key = 0;
 			int pbr = 0;
 			std::string dest;
 			if (s >> std::hex >> key >> std::dec >> pbr && std::getline(s >> std::ws, dest))
-				m[{dest, pbr != 0}] = key;
+				m.entries[{dest, pbr != 0}] = key;
 		}
 		return m;
 	}
 
-	void writeTexGenManifest(const fs::path& out, const std::map<TexGenTexture, uint64_t>& textures, uint32_t baseSize, uint32_t maxSize)
+	void writeTexGenManifest(const fs::path& out, const std::string& header, const std::map<TexGenTexture, uint64_t>& textures)
 	{
-		std::string text = texGenManifestHeader(baseSize, maxSize) + "\n";
+		std::string text = header + "\n";
 		for (auto& [t, k] : textures)
 			std::format_to(std::back_inserter(text), "{:016x} {} {}\n", k, t.pbr ? 1 : 0, t.dest);
 		replaceFile(out / "lodlite" / "texgen.manifest", text);
@@ -215,27 +223,31 @@ namespace {
 
 }
 
-bool texGenTexturesPresent(const fs::path& out, uint32_t baseSize, uint32_t maxSize)
+bool texGenTexturesPresent(const fs::path& out, const PbrLodTone& tone, uint32_t baseSize, uint32_t maxSize)
 {
 	std::error_code ec;
 	if (!fs::exists(out / "lodlite" / "texgen.manifest", ec))
 		return true;
-	const auto m = readTexGenManifest(out, baseSize, maxSize);
-	return m && std::ranges::all_of(*m, [&](const auto& e) {
+	const std::string header = texGenManifestHeader(tone, baseSize, maxSize);
+	const auto m = readTexGenManifest(out, &header);
+	return m && m->current && std::ranges::all_of(m->entries, [&](const auto& e) {
 		return fs::exists(pathBelow(out, texGenTexturePath(e.first)), ec) && fs::exists(pathBelow(out, texGenNormalPath(e.first)), ec);
 	});
 }
 
 TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, const TexGenRules& rules, const vfs::AssetSource& assets, const fs::path& out,
-	render::Gpu* gpu, uint32_t baseSize, uint32_t maxSize)
+	render::Gpu* gpu, const PbrLodTone& tone, uint32_t baseSize, uint32_t maxSize)
 {
 	TexGenTextureStats st;
-	const auto old = readTexGenManifest(out, baseSize, maxSize).value_or(std::map<TexGenTexture, uint64_t>{});
+	const std::string header = texGenManifestHeader(tone, baseSize, maxSize);
+	const auto parsed = readTexGenManifest(out, &header);
+	const bool manifestCurrent = parsed && parsed->current;
+	const auto& old = parsed ? parsed->entries : std::map<TexGenTexture, uint64_t>{};
 	std::set<TexGenTexture> all = wanted;
 	for (auto& [t, k] : old)
 		all.insert(t);
 
-	Builder b(rules, assets, baseSize, maxSize);
+	Builder b(rules, assets, tone, baseSize, maxSize);
 	std::map<TexGenTexture, uint64_t> now;
 	for (const auto& t : all) {
 		const TexGenRule* rule = rules.find(t.dest);
@@ -253,10 +265,12 @@ TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, co
 		b.key(h, *rule, t.pbr);
 		const fs::path color = pathBelow(out, texGenTexturePath(t)), normal = pathBelow(out, texGenNormalPath(t));
 		std::error_code ec;
-		if (auto o = old.find(t); o != old.end() && o->second == h.h && fs::exists(color, ec) && fs::exists(normal, ec)) {
-			now[t] = h.h;
-			++st.unchanged;
-			continue;
+		if (manifestCurrent) {
+			if (auto o = old.find(t); o != old.end() && o->second == h.h && fs::exists(color, ec) && fs::exists(normal, ec)) {
+				now[t] = h.h;
+				++st.unchanged;
+				continue;
+			}
 		}
 		auto c = b.build(*rule, t.pbr, false);
 		auto n = c ? b.build(*rule, t.pbr, true) : std::nullopt;
@@ -272,16 +286,16 @@ TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, co
 		now[t] = h.h;
 		++st.written;
 	}
-	writeTexGenManifest(out, now, baseSize, maxSize);
+	writeTexGenManifest(out, header, now);
 	return st;
 }
 
-size_t removeUnusedTexGenTextures(const fs::path& out, const std::set<std::string>& inUse, uint32_t baseSize, uint32_t maxSize)
+size_t removeUnusedTexGenTextures(const fs::path& out, const std::set<std::string>& inUse)
 {
-	auto m = readTexGenManifest(out, baseSize, maxSize);
+	auto m = readTexGenManifest(out);
 	if (!m)
 		return 0;
-	const size_t n = std::erase_if(*m, [&](const auto& e) {
+	const size_t n = std::erase_if(m->entries, [&](const auto& e) {
 		if (inUse.contains(lower(texGenTexturePath(e.first))))
 			return false;
 		std::error_code ec;
@@ -290,7 +304,7 @@ size_t removeUnusedTexGenTextures(const fs::path& out, const std::set<std::strin
 		return true;
 	});
 	if (n)
-		writeTexGenManifest(out, *m, baseSize, maxSize);
+		writeTexGenManifest(out, m->header, m->entries);
 	return n;
 }
 

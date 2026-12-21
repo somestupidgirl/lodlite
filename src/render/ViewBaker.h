@@ -52,6 +52,10 @@ struct BakeSettings {
 	// Albedo darkened deep inside and low in the crown of leaf shapes (CrownShade.h), up to
 	// this much. 0: off.
 	float crownOcclusion = 0;
+	// Blend [0..1] of smooth 3D crown-envelope outward/upward normals into alpha-tested leaf
+	// shapes so distant billboards get cohesive 3D volume lighting even when a tree mod or
+	// PBR patcher has flat-card or inverted-spire vertex normals. 0: raw mesh normals only.
+	float crownNormalBlend = 0;
 	// Light from straight above baked into the albedo, as in TexGen's billboards (the engine
 	// lights tree cards with an up normal, so the shape of the crown must be in the image):
 	// rgb *= lightAmbient + lightDirect * max(0, normal . up). 1 / 0: unlit.

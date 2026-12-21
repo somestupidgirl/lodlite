@@ -24,7 +24,10 @@ namespace lodlite::lod
 	bool ShouldCullCopyForRef(RE::FormID a_ref);
 
 	// Applies TESModelTextureSwap (MODS) alternate texture sets from a_base onto cloned geometries
-	// without mutating BSModelDB's shared prototype materials. Returns the number of swapped shapes.
+	// via Skyrim's native TESModelTextureSwap::Apply (REL::ID 14837), which handles unique material
+	// cloning, ClearTextures + LoadTextureSet (preserving Community Shaders TruePBR hooks),
+	// NullTextureSet culling, SetupGeometry, and FinishSetupGeometry.
+	// Must run on the main thread. Returns the number of matched alternate-texture slots.
 	std::size_t ApplyTextureSwaps(RE::NiAVObject& a_copy, const RE::TESBoundObject* a_base);
 
 	// Starts NiTimeControllers, preserves selective-update & property-controller flags required
@@ -68,6 +71,16 @@ namespace lodlite::lod
 	// Queues a scene-graph node to be detached on the main thread inside FramePoint, so callers
 	// invoked under engine locks (e.g. BGSLargeRefData spinlock) never mutate the scene graph.
 	void QueueDetach(RE::NiPointer<RE::NiNode> a_node);
+
+	// Registers any BSWaterShaderProperty geometries in a_root with TESWaterSystem using a_baseId's
+	// TESWaterForm (falling back to a_world's water type / DefaultWater) so cloned ponds, pools, and
+	// streams receive proper water materials and reflections instead of rendering black.
+	// Must run on the main thread AFTER world transforms are updated.
+	std::size_t RegisterWaterShapes(RE::NiAVObject& a_root, RE::FormID a_baseId, RE::TESWorldSpace* a_world);
+
+	// Unregisters any BSWaterShaderProperty geometries in a_root from TESWaterSystem.
+	// Must run on the main thread before detaching/destroying the node.
+	void UnregisterWaterShapes(RE::NiAVObject& a_root);
 
 	// Number of jobs currently waiting for the loader thread.
 	std::size_t CloneLoaderQueued();

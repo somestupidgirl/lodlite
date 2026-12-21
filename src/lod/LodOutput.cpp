@@ -33,7 +33,7 @@ void markLodOutput(const fs::path& dir)
 	if (!fs::is_directory(dir / kMarker.parent_path(), ec))
 		for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
 			if (it->path().filename() != "meta.ini")
-				throw std::runtime_error("--out " + dir.string() + " holds other files and no lodlite output; use an empty or lodlite folder");
+				throw std::runtime_error("--out " + pathU8(dir) + " holds other files and no lodlite output; use an empty or lodlite folder");
 	fs::create_directories(dir / kMarker.parent_path());
 	std::ofstream marker(dir / kMarker, std::ios::app);  // unmarked, our output would be read as input next run
 	finishFile(marker, dir / kMarker);
@@ -53,7 +53,7 @@ vfs::Mo2Instance openInputs(const fs::path& instance, const std::string& profile
 	std::wstring skipName;
 	if (!alsoSkip.empty()) {
 		if (!fs::is_directory(alsoSkip))
-			throw std::runtime_error("not a folder: " + alsoSkip.string());
+			throw std::runtime_error("not a folder: " + pathU8(alsoSkip));
 		skipName = lowerName(alsoSkip);
 	}
 	return vfs::Mo2Instance::open(instance, profile, [&](const fs::path& dir) {

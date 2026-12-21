@@ -80,8 +80,26 @@ foreach ($bin in @((Join-Path $skseDst 'lodlite.dll'), (Join-Path $mo2Dst 'lodli
     }
 }
 
-Compress-Archive -Path "$skseStage\*" -DestinationPath $skseZip -CompressionLevel Optimal
-Compress-Archive -Path "$mo2Stage\*"  -DestinationPath $mo2Zip  -CompressionLevel Optimal
+# Write POSIX-compliant ZIP archives (forward-slash entry paths, required on Linux / Steam Deck).
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function New-PosixZip([string]$SourceDir, [string]$ZipPath) {
+    $srcFull = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/') + '\'
+    $zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($f in Get-ChildItem $SourceDir -Recurse -File) {
+            $rel = $f.FullName.Substring($srcFull.Length).Replace('\', '/')
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+New-PosixZip $skseStage $skseZip
+New-PosixZip $mo2Stage  $mo2Zip
 Remove-Item $skseStage, $mo2Stage -Recurse -Force
 
 foreach ($zip in @($skseZip, $mo2Zip)) {

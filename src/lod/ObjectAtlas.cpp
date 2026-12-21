@@ -153,7 +153,7 @@ ObjectAtlas::ObjectAtlas(fs::path out, std::string world, const ObjectAtlasConfi
 	// <world>.<page>[_n].dds only: <world>.<season>.<page>.dds are another atlas's (Seasons of Skyrim).
 	const std::string prefix = lower(vfs::normalizePath(world_)) + ".";
 	for (auto& e : fs::directory_iterator(pathBelow(out_, "textures\\lodlite\\atlas"), ec))
-		if (const std::string name = lower(e.path().filename().string());
+		if (const std::string name = lower(pathU8(e.path().filename()));
 			name.starts_with(prefix) && name.size() > prefix.size() && std::isdigit(static_cast<unsigned char>(name[prefix.size()])))
 			fs::remove(e.path(), ec);
 }

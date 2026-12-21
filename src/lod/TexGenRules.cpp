@@ -102,11 +102,11 @@ TexGenRules TexGenRules::load(const std::vector<fs::path>& configDirs, const vfs
 		std::error_code ec;
 		for (const auto& e : fs::directory_iterator(dir, ec)) {
 			RuleFile f;
-			f.name = lower(e.path().filename().string());
+			f.name = lower(pathU8(e.path().filename()));
 			if (!e.is_regular_file() || !parseName(f))
 				continue;
 			f.text = readText(e.path());
-			f.origin = dir.string();
+			f.origin = pathU8(dir);
 			byName[f.name] = std::move(f);
 		}
 	}
@@ -215,7 +215,7 @@ std::vector<fs::path> texGenRuleFolders(const vfs::Mo2Instance& mo2)
 {
 	std::vector<fs::path> dirs;
 	for (const auto& exe : mo2.executables()) {
-		const std::string n = lower(exe.filename().string());
+		const std::string n = lower(pathU8(exe.filename()));
 		std::error_code ec;
 		const fs::path d = exe.parent_path() / "Edit Scripts" / "DynDOLOD" / "Configs";
 		if ((n.starts_with("texgen") || n.starts_with("dyndolod")) && fs::is_directory(d, ec) && std::ranges::find(dirs, d) == dirs.end())

@@ -17,6 +17,8 @@ class Gpu;
 
 namespace lodlite::lod {
 
+struct PbrLodTone;
+
 struct TexGenTexture {
 	std::string dest;  // the rule's LOD texture (normalized Data path)
 	bool pbr = false;  // cut from textures\pbr\ sources where they exist
@@ -44,10 +46,10 @@ inline constexpr uint32_t kTexGenBaseSize = 256;
 // rule and source stamps, and every texture an earlier run listed is re-checked.
 // A texture whose rule is gone or failed keeps its manifest line (removeUnusedTexGenTextures deletes it).
 TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, const TexGenRules& rules, const vfs::AssetSource& assets,
-	const std::filesystem::path& out, render::Gpu* gpu, uint32_t baseSize = kTexGenBaseSize, uint32_t maxSize = 1024);
+	const std::filesystem::path& out, render::Gpu* gpu, const PbrLodTone& tone, uint32_t baseSize = kTexGenBaseSize, uint32_t maxSize = 1024);
 // Every texture the manifest lists is in place (true when there is no manifest: nothing written yet).
-bool texGenTexturesPresent(const std::filesystem::path& out, uint32_t baseSize = kTexGenBaseSize, uint32_t maxSize = 1024);
+bool texGenTexturesPresent(const std::filesystem::path& out, const PbrLodTone& tone, uint32_t baseSize = kTexGenBaseSize, uint32_t maxSize = 1024);
 // Deletes the listed textures whose path (texGenTexturePath, lower case) is not in inUse; returns how many.
-size_t removeUnusedTexGenTextures(const std::filesystem::path& out, const std::set<std::string>& inUse, uint32_t baseSize = kTexGenBaseSize, uint32_t maxSize = 1024);
+size_t removeUnusedTexGenTextures(const std::filesystem::path& out, const std::set<std::string>& inUse);
 
 }

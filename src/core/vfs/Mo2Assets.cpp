@@ -94,7 +94,7 @@ Mo2Assets::Mo2Assets(const Mo2Instance& mo2, const std::vector<std::string>& plu
 
 	std::vector<std::string> names = mo2.iniArchives();
 	for (auto& p : pluginsInOrder) {
-		const std::string stem = fs::path(p).stem().string();
+		const std::string stem = pathU8(u8path(p).stem());
 		names.push_back(stem + ".bsa");
 		names.push_back(stem + " - Textures.bsa");
 	}
@@ -263,6 +263,46 @@ uint64_t Mo2Assets::fingerprint(const std::vector<std::string>& folders, const s
 			h.str(it->path).add(rank).add(it->size).add(it->time);
 		}
 	}
+	for (uint64_t s : archiveStamps_)
+		h.add(s);
+	return h.h;
+}
+
+uint64_t Mo2Assets::lodDiscoveryFingerprint() const
+{
+	Fnv h;
+	h.add(uint64_t{1});  // discovery filter version
+	auto hashRange = [&](std::string_view prefix, auto&& keep) {
+		const std::string p = folderPrefix(prefix);
+		h.str(p);
+		const std::string* last = nullptr;
+		uint64_t rank = 0;
+		for (auto it = looseBelow(p); it != loose_.end() && it->path.starts_with(p); ++it) {
+			if (!keep(it->path))
+				continue;
+			rank = last && *last == it->path ? rank + 1 : 0;
+			last = &it->path;
+			h.str(it->path).add(rank).add(it->size).add(it->time);
+		}
+	};
+	hashRange("dyndolod", [](const std::string&) { return true; });
+	hashRange("lodsettings", [](const std::string&) { return true; });
+	hashRange("meshes", [](const std::string& p) {
+		if (p.starts_with("meshes\\terrain\\") || p.starts_with("meshes\\lodlite\\"))
+			return false;
+		if (!p.ends_with(".nif"))
+			return false;
+		if (p.starts_with("meshes\\dyndolod\\"))
+			return true;
+		const size_t slash = p.find_last_of('\\');
+		const std::string_view name = slash == std::string::npos ? std::string_view(p) : std::string_view(p).substr(slash + 1);
+		return name.find("_lod") != std::string_view::npos;
+	});
+	hashRange("textures", [](const std::string& p) {
+		if (p.starts_with("textures\\lodlite\\") || p.starts_with("textures\\terrain\\"))
+			return false;
+		return p.ends_with(".dds") && (p.starts_with("textures\\lod\\") || p.ends_with("noalpha.dds"));
+	});
 	for (uint64_t s : archiveStamps_)
 		h.add(s);
 	return h.h;
