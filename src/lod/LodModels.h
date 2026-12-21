@@ -2,6 +2,8 @@
 // LOD models found by file name, the convention LOD resource mods are built for:
 // any meshes\\...\\<full model name>[_<CRC32>]_lod[_N].nif. N is the LOD level
 // (0 = 4 cells, 1 = 8, 2 = 16, 3 = 32); see LodModels.cpp for how levels are filled.
+// DynDOLOD's 3D tree LOD models (<full model>[_<CRC32>]passthru_lod.nif, hybrid ones too) are
+// kept apart (findTree3d): they serve ultra tree LOD only.
 #include "ModelBounds.h"
 #include "vfs/AssetSource.h"
 
@@ -30,6 +32,9 @@ public:
 	// overlaps the full model's most (FitPick), else the last in path order. Thread-safe.
 	std::optional<std::string> find(const std::string& fullModel, int level, const vfs::AssetSource& assets) const;
 
+	// 3D tree LOD model for a full tree model: <name>_<CRC32>passthru_lod.nif whose CRC matches a
+	// copy of the full model, else <name>passthru_lod.nif; the same model at every level. Thread-safe.
+	std::optional<std::string> findTree3d(const std::string& fullModel, const vfs::AssetSource& assets) const;
 	// True when a LOD model found via an overridden earlier MODL still fits the winning fullModel
 	// (same geometry renamed by a patcher/snow variant, or bounding box overlaps/stays inside
 	// fullModel). Rejects stale vanilla LODs when a mod replaces a mesh with a different shape/size.
@@ -37,6 +42,7 @@ public:
 
 	size_t names() const { return byName_.size(); }
 	size_t files() const { return files_; }
+	size_t tree3dFiles() const { return tree3dFiles_; }
 
 	// (Full model, slot) pairs looked up that had several files to pick from, and the ones where the
 	// fit chose another file than the last in path order (lookups whose result is not drawn count too:
@@ -63,7 +69,9 @@ private:
 		std::unordered_map<uint32_t, Set> crc;  // per full-model CRC32
 	};
 	std::unordered_map<std::string, Entry> byName_;
-	size_t files_ = 0;
+	std::unordered_map<std::string, Entry> tree3d_;  // passthru_lod models: plain sets only
+	size_t files_ = 0, tree3dFiles_ = 0;
+	std::optional<std::string> findIn(const std::unordered_map<std::string, Entry>& map, const std::string& fullModel, int level, const vfs::AssetSource& assets) const;
 	bool pickByFit_ = true;
 
 	// File picked per (full model, slot) when a slot has several, and the boxes compared (each read once).
