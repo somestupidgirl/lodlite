@@ -53,6 +53,7 @@ namespace {
 	// The whole-build check's own version: bumped for a code change the inputs key cannot see but
 	// whose chunk hashes already single out the chunks it changes, so the next run does the chunk
 	// check once and rebuilds only those (kBuildVersion would rebuild every chunk).
+	// 13: skip cross-cell BOS posA teleports (>2 cells XY or upward Z) and mismatched-cell non-persistent refs in MidRing/DynamicLod;
 	// 12: zero-plugin conservative TVDT occlusion file (lodlite\<world>.tvdt) built alongside world LOD;
 	// 11: omit own-world Persistent|IsFullLOD (0x10400) Neverfade refs from static LOD, MidRing, and DynamicLod + guard earlierModels fallback against mismatched replacement meshes;
 	// 10: exact per-world asset dependency tracking (.deps) + narrow LOD-discovery fingerprint + content-hashed deterministic BOS key;
@@ -65,12 +66,12 @@ namespace {
 	// 3: dynamic LOD clutter filter tightened (sky clouds, fog, river rapids, lanterns, grain mills);
 	// 2: chunk hash covers the auto-LOD settings of generated models (outputs built while it did not
 	// kept chunks whose generated models changed); 1: alternate textures (MODS) on LOD shapes.
-	// 13: upstream 12 with the ultra-trees changes (9: spherenormals copies of dynamic LOD models;
+	// 14: upstream 13 with the ultra-trees changes (9: spherenormals copies of dynamic LOD models;
 	// 8: DynDOLOD shape-name terms (ShapeTokens) on LOD models, chunk hash covers a model's terms)
-	constexpr uint64_t kInputsVersion = 13;
+	constexpr uint64_t kInputsVersion = 14;
 	// Bump when the same inputs would produce different chunk files (builder or writer
 	// changes): every chunk is then rebuilt once.
-	constexpr uint64_t kBuildVersion = 31;  // 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
+	constexpr uint64_t kBuildVersion = 32;  // 32: LOD4-only -LargeRef shapes + 512px mip-sliced tiling LOD textures and 512px PBR LOD cap; 31: dynamic/animated/quest-switched refs promoted to lodlite\<world>.dynamic and excluded from static chunks; 30: shapes with no normal map get textures\lodlite\flat_n.dds; 29: chunk hash covers the terrain each clipped ref reaches (was the chunk + 3 cells); 28: atlas keys planned after clipping (no slot for a part clipped away); 27: objsnowHD of 26 reverted; 25: ground-blend skirts left out (groundBlendShape); 24: objects with no LOD model get one simplified from the full model (AutoLod); 23: models drawn as the game does (skinned shapes posed, active NiSwitchNode child only); 22: -LargeRef shapes hold the mid ring (MidRing: RNAM of every plugin); 21: large refs overridden by a non-master plugin are not large; 20: object LOD atlas; 19: refs ordered and hashed by FormKey, dress inputs hashed; 18: large-ref extra data named DOLRED; 17: TexGen-rule LOD textures stitched by lodlite; 16: snow / ash cover shapes; 15: small rock clutter left out; 13: ground clip depth 16 (was 128); 12: and under the water; 11: triangles under the terrain clipped; 10: LOD-only textures follow the PBR patcher (9: stand-in models get a BSFadeNode root)
 
 
 
@@ -335,7 +336,7 @@ UnusedLodTextures removeUnusedLodTextures(const fs::path& out)
 	const auto used = texturesInUse(out);
 	if (!used)
 		return {};
-	return {removeUnusedPbrLodTextures(out, *used), removeUnusedTexGenTextures(out, *used)};
+	return {removeUnusedPbrLodTextures(out, *used), removeUnusedTexGenTextures(out, *used), removeUnusedTilingLodTextures(out, *used)};
 }
 
 size_t removeWorldLod(const fs::path& out, std::string_view world)
@@ -499,6 +500,8 @@ std::string worldLodRebuildReason(const fs::path& out, std::string_view world, u
 		return "missing PBR LOD textures";
 	if (!texGenTexturesPresent(out, pbrTone))
 		return "missing stitched TexGen textures";
+	if (!tilingLodTexturesPresent(out))
+		return "missing tiling LOD textures";
 	if (!standInListCurrent(out, world))
 		return "missing stand-ins list";
 	if (!ringListCurrent(out, world, largeRefs))
@@ -723,6 +726,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		ManifestEntry result;
 		bool rebuild = false;            // inputs changed, file missing or atlas slots gone
 		std::set<AtlasKey> atlasKeys;    // what it takes from the object atlas (planned before the build)
+		std::set<std::string> tilingSources;  // non-atlased source textures > 512px to mip-slice
 		bool built = false;
 		size_t refCount = 0, trees = 0, vertices = 0, triangles = 0, clipped = 0;
 		std::map<std::string, size_t> missing, missingTextures;
@@ -779,7 +783,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		std::vector<std::pair<int, int>> clipCells;  // cells whose terrain can clip a part of this chunk
 		for (auto& [id, r, w] : *j.refs) {
 			const auto& base = model.bases.at(r->base);
-			h.add(keys.of(id)).add(w == world).add(large.contains(id) && w == world).add(dynExcl && dynExcl->contains(id));
+			h.add(keys.of(id)).add(w == world).add(j.key.level == 4 && large.contains(id) && w == world).add(dynExcl && dynExcl->contains(id));
 			h.add(keys.of(r->base)).add(r->pos).add(r->rot).add(r->scale).add(r->flags).add(r->startsDisabled).add(r->switchable);
 			if (w == world && r->isFullLod())
 				h.add(uint8_t{1});
@@ -838,7 +842,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		return e.slots.empty() || (slotIdsValid && std::ranges::all_of(e.slots, [&](uint32_t id) { return objectAtlas.live(id); }));
 	};
 	auto chunkFile = [&](const ChunkKey& k) { return pathBelow(in.out, objectChunkPath(world->editorId, k.level, k.x, k.y, in.season)); };
-	auto request = [&](const Job& j, const ObjectAtlas* objects) {
+	auto request = [&](const Job& j, const ObjectAtlas* objects, const std::unordered_set<std::string>* tiling = nullptr) {
 		ChunkRequest req{&model, world, merged, in.lodModels, in.assets, j.key.level, j.key.x, j.key.y, cfg.rotation, j.refs, in.terrain, &covers};
 		req.atlas = objects;
 		req.largeRefs = &large;
@@ -847,6 +851,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		req.ultraTrees = cfg.ultraTreesAt(j.key.level);
 		req.tree3dMinHeight = cfg.treeRules.minHeight;
 		req.treeBrightness = cfg.treeBrightness;
+		req.tilingTextures = tiling;
 		return req;
 	};
 	stats.threads = threadCount(cfg.threads);
@@ -888,29 +893,34 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 	// (dressing their LOD models here lists the PBR and TexGen textures to write). Kept chunks whose
 	// manifest line does not list those textures yet are dressed too.
 	std::set<std::string> plannedTextures;
+	std::set<std::string> plannedTilingSources;
 	{
 		std::vector<Job*> plan = toBuild();
 		for (auto& j : jobs)
 			if (!j.rebuild && !j.result.textures)
 				plan.push_back(&j);
 		parallel(plan, [&](Job& j) {
-			ChunkPlan p = planChunk(request(j, nullptr), meshes);
+			ChunkPlan p = planChunk(request(j, nullptr), meshes, cfg.atlas.enabled);
 			if (cfg.atlas.enabled)
 				j.atlasKeys = std::move(p.atlasKeys);
 			j.result.textures = std::move(p.textures);
+			j.tilingSources = std::move(p.tilingSources);
 		}, false);
-		for (const Job* j : plan)
+		for (const Job* j : plan) {
 			plannedTextures.insert(j->result.textures->begin(), j->result.textures->end());
+			plannedTilingSources.insert(j->tilingSources.begin(), j->tilingSources.end());
+		}
 	}
 
 	// 3. LOD copies of the PBR albedo those chunks use (and of every source earlier runs listed,
-	// re-checked for changes) and stitched TexGen textures: the atlas reads them. (Those no chunk
-	// points at any more go after every world is built: removeUnusedLodTextures.)
+	// re-checked for changes), stitched TexGen textures, and mip-sliced <= 512px tiling textures.
+	// (Those no chunk points at any more go after every world is built: removeUnusedLodTextures.)
 	auto tPhase = std::chrono::steady_clock::now();
 	const PbrLodTone pbrTone = in.pbrTone ? *in.pbrTone : detectPbrLodTone(*in.assets);
 	stats.pbrTextures = writePbrLodTextures(materials.pbrSources(&plannedTextures), *in.assets, in.out, in.gpu, stats.threads, pbrTone);
 	if (in.texGen)
 		stats.texGenTextures = writeTexGenTextures(materials.texGenTextures(&plannedTextures), *in.texGen, *in.assets, in.out, in.gpu, pbrTone);
+	stats.tilingTextures = writeTilingLodTextures(plannedTilingSources, *in.assets, in.out, in.gpu, stats.threads);
 	writeFlatNormalTexture(in.out);
 	stats.textureSeconds = secondsSince(tPhase);
 
@@ -947,7 +957,7 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 		fresh.textures = std::move(j.result.textures);  // planned in step 2
 		j.result = std::move(fresh);
 		ChunkStats st;
-		auto shapes = buildObjectChunk(request(j, &objectAtlas), meshes, &st);
+		auto shapes = buildObjectChunk(request(j, &objectAtlas, &stats.tilingTextures.ready), meshes, &st);
 		j.result.slots.assign(st.atlasSlots.begin(), st.atlasSlots.end());
 		const bool standIns = j.key.level == 4 && parentStandIns;
 		std::vector<nif::LodShape> childShapes;

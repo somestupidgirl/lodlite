@@ -182,4 +182,50 @@ bool isSkyrimLoadableDds(std::span<const uint8_t> b)
 	return true;
 }
 
+std::optional<DownscaledDds> downscaleDdsToMax(const std::vector<uint8_t>& bytes, uint32_t maxSize, Gpu* gpu)
+{
+	using namespace DirectX;
+	if (!maxSize || !isSkyrimLoadableDds(bytes))
+		return std::nullopt;
+	TexMetadata meta;
+	ScratchImage img;
+	if (FAILED(LoadFromDDSMemory(bytes.data(), bytes.size(), DDS_FLAGS_NONE, &meta, img)))
+		return std::nullopt;
+	if (meta.width <= maxSize && meta.height <= maxSize)
+		return DownscaledDds{bytes, false};
+
+	// Fast zero-reencode path: drop top mips of a standard 2D mipmapped texture directly.
+	if (meta.dimension == TEX_DIMENSION_TEXTURE2D && meta.arraySize == 1 && !meta.IsCubemap() &&
+		meta.mipLevels > 1 && img.GetImageCount() == meta.mipLevels) {
+		const bool compressed = IsCompressed(meta.format);
+		for (size_t l = 1; l < meta.mipLevels; ++l) {
+			const DirectX::Image* m = img.GetImage(l, 0, 0);
+			if (!m || m->width > maxSize || m->height > maxSize)
+				continue;
+			if (compressed && (m->width < 4 || m->height < 4 || (m->width % 4) != 0 || (m->height % 4) != 0))
+				break;
+			if (m != img.GetImages() + l)
+				break;
+			TexMetadata sub = meta;
+			sub.width = m->width;
+			sub.height = m->height;
+			sub.mipLevels = meta.mipLevels - l;
+			Blob blob;
+			if (SUCCEEDED(SaveToDDSMemory(img.GetImages() + l, sub.mipLevels, sub, DDS_FLAGS_NONE, blob))) {
+				const auto* p = static_cast<const uint8_t*>(blob.GetBufferPointer());
+				return DownscaledDds{{p, p + blob.GetBufferSize()}, true};
+			}
+			break;
+		}
+	}
+
+	// Fallback for single-mip or non-sliceable DDS files: decode, halve, and re-encode.
+	auto decoded = loadDds(bytes, maxSize);
+	if (!decoded)
+		return std::nullopt;
+	while (decoded->width > maxSize || decoded->height > maxSize)
+		*decoded = halve(*decoded);
+	return DownscaledDds{encodeDds(*decoded, {DdsFormat::BC7, 0.0f, IsSRGB(meta.format)}, gpu), false};
+}
+
 }

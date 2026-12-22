@@ -250,6 +250,10 @@ namespace {
 			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", st.texGenTextures.written, st.texGenTextures.unchanged,
 				st.texGenTextures.failed,
 				st.texGenTextures.failedPaths.empty() ? "" : ", e.g. " + st.texGenTextures.failedPaths.front());
+		std::println("tiling LOD textures (<= {}px): {} written ({} mip-sliced, {} re-encoded), {} unchanged, {} failed{}",
+			lod::kMaxTilingLodTextureSize, st.tilingTextures.written, st.tilingTextures.sliced, st.tilingTextures.reencoded,
+			st.tilingTextures.unchanged, st.tilingTextures.failed,
+			st.tilingTextures.failedPaths.empty() ? "" : ", e.g. " + st.tilingTextures.failedPaths.front());
 		{
 			const auto& oa = st.objectAtlas;
 			std::println("object atlas: {} texture sets in {} pages ({:.0f}% of their area used); {} added, {} moved, {} repainted, {} freed, {} unreadable{}; {} pages written, {} removed ({:.1f} s)",
@@ -475,9 +479,15 @@ namespace {
 					parts_->stats.seconds, parts_->lodModels.files(), parts_->dynamicModels.dynamicFiles(), parts_->dynamicModels.glowFiles(), parts_->lodModels.tree3dFiles(),
 					cfg.ultraTreeLevels.empty() ? " (ultra trees off)" : std::format(" (ultra trees at level {})", [&] { std::string s; for (int l : cfg.ultraTreeLevels) s += std::format("{}{}", s.empty() ? "" : ",", l); return s; }()),
 					secondsSince(t0));
-				if (parts_->bos.files)
-					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped)",
-						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom);
+				if (parts_->bos.files) {
+					const std::string crossNote = parts_->bos.skippedCrossCell
+						? (parts_->bos.sampleCrossCell.empty()
+							? std::format("; {} cross-cell posA rules skipped", parts_->bos.skippedCrossCell)
+							: std::format("; {} cross-cell posA rules skipped (e.g. {})", parts_->bos.skippedCrossCell, parts_->bos.sampleCrossCell))
+						: std::string{};
+					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped{})",
+						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom, crossNote);
+				}
 				addTerrainOnlyPlugin(parts_->lo, mo2, &problems);  // after the world model: only terrain reads it
 			}
 			return *parts_;
@@ -517,8 +527,8 @@ int worldLod(const Args& a)
 	for (auto& w : worlds)
 		failed += run.build(w, worlds.size() > 1);
 	run.saveCaches(failed);
-	if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen)
-		std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures removed", un.pbr, un.texGen);
+	if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling)
+		std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies removed", un.pbr, un.texGen, un.tiling);
 	run.printImpostorTotals();
 	run.printLodFitPicks();
 	std::println("{} worlds, {} not found; {:.1f} s", worlds.size(), failed, run.seconds());

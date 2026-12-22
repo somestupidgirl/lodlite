@@ -252,6 +252,7 @@ namespace {
 			return g;
 		};
 		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("QUST") || kindOf(label).has_value(); };
+		std::unordered_map<uint32_t, std::array<int, 2>> cellGrid;  // file-local CELL formId -> XCLC grid
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
 			if (auto kind = kindOf(r.type); kind && ctx.topLabel == r.type) {
@@ -371,6 +372,8 @@ namespace {
 							loc = lo.globalize(idx, l);
 					}
 				});
+				if (hasGrid)
+					cellGrid[r.formId] = {cx, cy};
 				if (hasGrid && loc)
 					out.cellLocs.push_back({world, cx, cy, loc});
 			} else if (ctx.world && r.type == sig("REFR")) {
@@ -381,6 +384,12 @@ namespace {
 				Placement p;
 				p.flags = r.flags;
 				p.plugin = pluginIdx;
+				if (ctx.groupType == GroupType::CellTemporary && !(r.flags & RecFlag::Persistent) && ctx.cell) {
+					if (const auto cit = cellGrid.find(ctx.cell); cit != cellGrid.end()) {
+						p.ownerCell = cit->second;
+						p.hasOwnerCell = true;
+					}
+				}
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
 					if (t == sig("NAME") && f.size() >= 4)
 						p.base = global(rd<uint32_t>(f, 0));

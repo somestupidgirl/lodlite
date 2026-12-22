@@ -2,6 +2,7 @@
 #include "util/Files.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <tuple>
 #include <vector>
@@ -20,6 +21,13 @@ std::unordered_set<uint32_t> ringRefs(const world::WorldModel& model, const worl
 		const auto r = world.refs.find(id);
 		if (r == world.refs.end() || !r->second.alwaysPresent() || r->second.isFullLod())
 			continue;
+		// Non-persistent refs whose DATA sits >2 cells outside their winning CELL XCLC never load
+		// at their DATA position in-game (and runtime ShouldCullCopyForRef could never cull them).
+		if (r->second.hasOwnerCell) {
+			const auto posCell = r->second.cell();
+			if (std::abs(posCell[0] - r->second.ownerCell[0]) > 2 || std::abs(posCell[1] - r->second.ownerCell[1]) > 2)
+				continue;
+		}
 		const auto b = model.bases.find(r->second.base);
 		if (b != model.bases.end() && !b->second.model.empty())
 			out.insert(id);

@@ -496,21 +496,40 @@ float MeshCache::reach(const std::string& path)
 	return std::sqrt(d);
 }
 
-bool MeshCache::isLoadableTexture(const std::string& path)
+MeshCache::DdsInfo MeshCache::ddsInfo(const std::string& path)
 {
 	if (path.empty() || path.starts_with(kLodliteTextures))
-		return true;
+		return {};
 	const std::string key = lower(path);
 	{
 		std::lock_guard lock(mutex_);
-		if (auto it = ddsLoadable_.find(key); it != ddsLoadable_.end())
+		if (auto it = ddsInfo_.find(key); it != ddsInfo_.end())
 			return it->second;
 	}
-	bool ok = true;
-	if (const auto bytes = assets_.read(path))
-		ok = render::isSkyrimLoadableDds(*bytes);
+	DdsInfo info;
+	if (const auto bytes = assets_.read(path)) {
+		info.loadable = render::isSkyrimLoadableDds(*bytes);
+		if (info.loadable)
+			if (const auto sz = render::ddsSize(*bytes)) {
+				info.width = (*sz)[0];
+				info.height = (*sz)[1];
+			}
+	}
 	std::lock_guard lock(mutex_);
-	return ddsLoadable_.try_emplace(key, ok).first->second;
+	return ddsInfo_.try_emplace(key, info).first->second;
+}
+
+bool MeshCache::isLoadableTexture(const std::string& path)
+{
+	return ddsInfo(path).loadable;
+}
+
+bool MeshCache::needsTilingCap(const std::string& path, uint32_t maxSize)
+{
+	if (path.empty() || path.starts_with(kLodliteTextures))
+		return false;
+	const DdsInfo info = ddsInfo(path);
+	return info.loadable && (info.width > maxSize || info.height > maxSize);
 }
 
 uint8_t ShapeTokens::of(std::string_view shapeName)
@@ -686,8 +705,10 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	const auto& base = b->second;
 	// Large refs of a merged child world (its RNAM) are large only inside that world: from
 	// the parent they are never loaded as full models, so -LargeRef LOD (hidden near the
-	// player in favour of the loaded model) would leave a hole.
-	const bool large = world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
+	// player in favour of the loaded model) would leave a hole. Only LOD4 carries per-cell
+	// segments that the engine hides for large refs; LOD8/16 never hide -LargeRef shapes,
+	// so splitting them there only doubles draw calls.
+	const bool large = req.level == 4 && world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
 	RefOutcome o{id, r, &base, world, K::Built, large};
 	bool generated = false;
 	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, req.ultraTrees, req.tree3dMinHeight)) {
@@ -881,18 +902,24 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 					shift = *sh;
 			// Guard against unloadable raw DDS formats (e.g. BC6H HDR or corrupt headers) on
 			// non-atlased shapes: Skyrim SE crashes or corrupts when sampling them directly.
+			// Rewrite > 512px tiling textures to their mip-sliced copies when prepared.
+			std::string rawDiffuse = m.material.textures[0];
 			std::string rawNormal = m.material.textures[1];
 			if (!placed) {
-				const std::string diffPath = texturesPath(m.material.textures[0]);
+				const std::string diffPath = texturesPath(rawDiffuse);
 				if (!diffPath.empty() && !diffPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(diffPath) &&
 					!meshes.isLoadableTexture(diffPath)) {
 					++st.missingTextures[diffPath + " (unloadable DDS)"];
 					continue;
 				}
+				if (req.tilingTextures && req.tilingTextures->contains(diffPath))
+					rawDiffuse = tilingLodTexturePath(diffPath);
 				const std::string normPath = texturesPath(rawNormal);
 				if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(normPath) &&
 					!meshes.isLoadableTexture(normPath)) {
 					rawNormal.clear();
+				} else if (req.tilingTextures && req.tilingTextures->contains(normPath)) {
+					rawNormal = tilingLodTexturePath(normPath);
 				}
 			}
 			// passthru: the part's own shader (ShapeTokens), so only parts with the same one share a shape.
@@ -901,13 +928,13 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 			const uint32_t flags2 = passthru ? (m.material.flags2 & ~kPassthruDrop2 & (glow.empty() ? ~kGlowMap2 : ~0u)) | 0x1u : pass ? kPassFlags2 : kObjFlags2;
 			const std::string shader = passthru ? std::format("|pt {:x} {:x} {} {} {}", flags1, flags2, lower(glow), m.material.softLighting, m.material.rimPower) : std::string{};
 			const std::string key = (placed ? std::format("atlas {}|{}|{}|{}", placed->page, pass, large, static_cast<int>(cover))
-											: std::format("{}|{}|{}|{}|{}", lower(m.material.textures[0]), lower(rawNormal), pass, large, static_cast<int>(cover))) +
+											: std::format("{}|{}|{}|{}|{}", lower(rawDiffuse), lower(rawNormal), pass, large, static_cast<int>(cover))) +
 				shader;
 			auto slot = open.find(key);
 			if (slot == open.end() || !nif::shapeHasRoom(out[slot->second], used.size(), tris.size())) {
 				nif::LodShape s;
 				s.name = pass ? "objpassthru" : coverShapeName(cover);
-				s.diffuse = placed ? req.atlas->diffusePath(placed->page) : m.material.textures[0];
+				s.diffuse = placed ? req.atlas->diffusePath(placed->page) : rawDiffuse;
 				s.normal = placed ? req.atlas->normalPath(placed->page) : rawNormal;
 				if (!placed) {
 					checkTexture(s.diffuse);
@@ -974,7 +1001,7 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 }
 
 
-ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes)
+ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas)
 {
 	const std::vector<ChunkRef> collected = req.refs ? std::vector<ChunkRef>{} : collectChunkRefs(req);
 	const std::vector<ChunkRef>& refs = req.refs ? *req.refs : collected;
@@ -996,11 +1023,24 @@ ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes)
 			for (auto& t : m.material.textures)
 				if (t.size() > kLodliteTextures.size() && iequals(std::string_view(t).substr(0, kLodliteTextures.size()), kLodliteTextures))
 					plan.textures.insert(lower(t));
-			if (!fitsOneShape(m) || !partAtlasShift(m, partTokens(*oc, m)))
+			if (!fitsOneShape(m))
 				continue;
-			AtlasKey key = atlasKey(m.material, alphaTested(m.material));
-			if (!keys.contains(key) && !keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
-				keys.insert(std::move(key));
+			if (planAtlas && partAtlasShift(m, partTokens(*oc, m))) {  // as the build places it
+				AtlasKey key = atlasKey(m.material, alphaTested(m.material));
+				if (!keys.contains(key) && !keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
+					keys.insert(std::move(key));
+				continue;
+			}
+			// Non-atlased (tiling) part: cap > 512px textures into textures\lodlite\tiling\.
+			if (keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
+				continue;
+			for (const auto& t : {m.material.textures[0], m.material.textures[1]}) {
+				const std::string p = texturesPath(t);
+				if (!p.empty() && !p.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(p) && meshes.needsTilingCap(p)) {
+					plan.tilingSources.insert(p);
+					plan.textures.insert(lower(tilingLodTexturePath(p)));
+				}
+			}
 		}
 	}
 	return plan;

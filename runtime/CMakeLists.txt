@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(lodlite VERSION 0.7.0 LANGUAGES CXX)
+project(lodlite VERSION 0.7.2 LANGUAGES CXX)
 
 # lodlite in game: engine fixes LOD depends on, stand-ins, mid ring, dynamic LOD, and occlusion (SE 1.5.97 + AE/GOG 1.6.x + AE 1.7.x).
 set(CMAKE_CXX_STANDARD 23)

@@ -60,6 +60,9 @@ public:
 	// True when the DDS at Data-relative 'path' is in a format Skyrim SE can load directly (or is
 	// lodlite's own generated texture / absent, which is handled separately). Memoized per path.
 	bool isLoadableTexture(const std::string& path);
+	// True when the DDS at Data-relative 'path' exists, is Skyrim-loadable, and exceeds maxSize
+	// on either dimension (needs a mip-sliced tiling LOD copy). Memoized per path.
+	bool needsTilingCap(const std::string& path, uint32_t maxSize = kMaxTilingLodTextureSize);
 	// True when any shape of the dressed model names a non-lodlite diffuse texture that is missing
 	// from VFS or unloadable (used to reject broken tree _lod meshes that expect TexGen output).
 	bool hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps = {});
@@ -86,7 +89,12 @@ private:
 		size_t file = 0, dressedMax = 0;
 	};
 	std::map<std::string, SkirtCount> groundBlend_;
-	std::unordered_map<std::string, bool> ddsLoadable_;
+	struct DdsInfo {
+		bool loadable = true;
+		uint32_t width = 0, height = 0;
+	};
+	DdsInfo ddsInfo(const std::string& path);
+	std::unordered_map<std::string, DdsInfo> ddsInfo_;
 };
 
 // A reference placed in a chunk's cells: in the chunk's world or a merged child world.
@@ -253,6 +261,9 @@ struct ChunkRequest {
 	float tree3dMinHeight = 300;  // TreeLodRules::minHeight for those 3D trees (refLodModel)
 	// Vertex colour factors for the crown / trunk parts of tree LOD models.
 	TreeBrightness treeBrightness;
+	// Non-atlased tiling source textures (lower textures\...) whose <= 512px copies exist at
+	// tilingLodTexturePath(src). Null: shapes keep their original texture paths.
+	const std::unordered_set<std::string>* tilingTextures = nullptr;
 };
 
 // How deep a triangle must be, everywhere, to be clipped. Under the ground: just the gap between
@@ -352,9 +363,10 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 // What a chunk needs before it is built. Ignores req.atlas. Dresses the chunk's LOD models as the
 // build does.
 struct ChunkPlan {
-	std::set<AtlasKey> atlasKeys;    // texture sets buildObjectChunk would take from an atlas (parts inside one texture repeat)
-	std::set<std::string> textures;  // generated textures (textures\lodlite\..., lower case) its dressed models point at, clipped parts too
+	std::set<AtlasKey> atlasKeys;      // texture sets buildObjectChunk would take from an atlas (parts inside one texture repeat)
+	std::set<std::string> textures;    // generated textures (textures\lodlite\..., lower case) its dressed models point at, clipped parts too
+	std::set<std::string> tilingSources;  // non-atlased source textures (lower textures\...) exceeding kMaxTilingLodTextureSize
 };
-ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes);
+ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas = true);
 
 }

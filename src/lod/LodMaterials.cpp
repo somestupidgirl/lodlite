@@ -97,6 +97,15 @@ std::string pbrLodTexturePath(const std::string& pbrDiffuse)
 	return std::string(kLodliteTextures) + p.substr(std::string("textures\\").size());
 }
 
+std::string tilingLodTexturePath(const std::string& srcTexture)
+{
+	const std::string p = texturesPath(srcTexture);
+	constexpr std::string_view kTex = "textures\\";
+	if (p.starts_with(kTex))
+		return std::string(kLodliteTextures) + "tiling\\" + p.substr(kTex.size());
+	return std::string(kLodliteTextures) + "tiling\\" + p;
+}
+
 const std::vector<FullModelMaterials::FullShape>* FullModelMaterials::shapesOf(const std::string& fullModel)
 {
 	std::string key = lower(vfs::normalizePath(fullModel));
@@ -537,7 +546,8 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 			return;
 		}
 		// loadDds samples like the GPU: sRGB-flagged files come back as linear values.
-		auto img = bytes ? render::loadDds(*bytes) : std::nullopt;
+		// Request the smallest mip >= maxSize so 2K/4K/8K sources do not decompress their top mip.
+		auto img = bytes ? render::loadDds(*bytes, maxSize) : std::nullopt;
 		bytes.reset();  // workers waiting for the GPU hold only the shrunk image
 		if (!img) {
 			r.outcome = Outcome::Failed;
@@ -570,6 +580,148 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 		}
 	}
 	writePbrManifest(out, header, now);
+	return st;
+}
+
+namespace {
+	std::string tilingManifestHeader(uint32_t maxSize)
+	{
+		return std::format("tilinglod 1 max {}", maxSize);
+	}
+
+	std::optional<PbrManifest> readTilingManifest(const fs::path& out, const std::string* expectedHeader = nullptr)
+	{
+		std::ifstream in(out / "lodlite" / "tiling.manifest");
+		std::string line;
+		if (!std::getline(in, line) || !line.starts_with("tilinglod "))
+			return std::nullopt;
+		PbrManifest m;
+		m.header = line;
+		m.current = !expectedHeader || line == *expectedHeader;
+		while (std::getline(in, line)) {
+			std::istringstream s(line);
+			PbrCopy c;
+			std::string path;
+			if (s >> std::hex >> c.stamp >> c.content && std::getline(s >> std::ws, path))
+				m.entries[path] = c;
+		}
+		return m;
+	}
+
+	void writeTilingManifest(const fs::path& out, const std::string& header, const std::map<std::string, PbrCopy>& copies)
+	{
+		std::string text = header + "\n";
+		for (auto& [p, c] : copies)
+			std::format_to(std::back_inserter(text), "{:016x} {:016x} {}\n", c.stamp, c.content, p);
+		replaceFile(out / "lodlite" / "tiling.manifest", text);
+	}
+}
+
+size_t removeUnusedTilingLodTextures(const fs::path& out, const std::set<std::string>& inUse)
+{
+	auto m = readTilingManifest(out);
+	if (!m)
+		return 0;
+	std::error_code ec;
+	const size_t n = std::erase_if(m->entries, [&](const auto& e) {
+		const std::string path = lower(tilingLodTexturePath(e.first));
+		if (inUse.contains(path))
+			return false;
+		fs::remove(pathBelow(out, path), ec);
+		return true;
+	});
+	if (n)
+		writeTilingManifest(out, m->header, m->entries);
+	return n;
+}
+
+bool tilingLodTexturesPresent(const fs::path& out, uint32_t maxSize)
+{
+	std::error_code ec;
+	if (!fs::exists(out / "lodlite" / "tiling.manifest", ec))
+		return true;
+	const std::string header = tilingManifestHeader(maxSize);
+	const auto m = readTilingManifest(out, &header);
+	return m && m->current && std::ranges::all_of(m->entries, [&](const auto& e) { return fs::exists(pathBelow(out, tilingLodTexturePath(e.first)), ec); });
+}
+
+TilingLodTextureStats writeTilingLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const fs::path& out,
+	render::Gpu* gpu, unsigned threads, uint32_t maxSize)
+{
+	TilingLodTextureStats st;
+	const std::string header = tilingManifestHeader(maxSize);
+	const auto parsed = readTilingManifest(out, &header);
+	const bool manifestCurrent = parsed && parsed->current;
+	const auto& old = parsed ? parsed->entries : std::map<std::string, PbrCopy>{};
+	std::set<std::string> all = sources;
+	for (auto& [p, s] : old)
+		all.insert(p);
+
+	enum class Outcome { Gone, Unchanged, Written, Failed };
+	struct Result {
+		Outcome outcome = Outcome::Gone;
+		bool sliced = false;
+		PbrCopy copy;
+	};
+	const std::vector<std::string> list(all.begin(), all.end());
+	std::vector<Result> results(list.size());
+	parallelFor(list.size(), threads, [&](size_t i) {
+		const std::string& src = list[i];
+		Result& r = results[i];
+		const uint64_t stamp = assets.stamp(src);
+		const fs::path dst = pathBelow(out, tilingLodTexturePath(src));
+		std::error_code ec;
+		if (!stamp)
+			return;
+		const auto o = old.find(src);
+		const bool have = manifestCurrent && o != old.end() && fs::exists(dst, ec);
+		if (have && o->second.stamp == stamp) {
+			r = {Outcome::Unchanged, false, o->second};
+			return;
+		}
+		auto bytes = assets.read(src);
+		const uint64_t content = bytes ? Fnv{}.bytes(bytes->data(), bytes->size()).h : 0;
+		if (have && content && o->second.content == content) {
+			r = {Outcome::Unchanged, false, {stamp, content}};
+			return;
+		}
+		auto ds = bytes ? render::downscaleDdsToMax(*bytes, maxSize, gpu) : std::nullopt;
+		bytes.reset();
+		if (!ds) {
+			r.outcome = Outcome::Failed;
+			return;
+		}
+		replaceFile(dst, ds->bytes);
+		r = {Outcome::Written, ds->sliced, {stamp, content}};
+	});
+
+	std::map<std::string, PbrCopy> now;
+	for (size_t i = 0; i < list.size(); ++i) {
+		const Result& r = results[i];
+		if (r.outcome == Outcome::Gone || r.outcome == Outcome::Failed) {
+			if (r.outcome == Outcome::Failed) {
+				++st.failed;
+				st.failedPaths.push_back(list[i]);
+			}
+			if (auto o = old.find(list[i]); o != old.end()) {
+				now.insert(*o);
+				std::error_code ec;
+				if (fs::exists(pathBelow(out, tilingLodTexturePath(list[i])), ec))
+					st.ready.insert(list[i]);
+			}
+		} else {
+			now.emplace_hint(now.end(), list[i], r.copy);
+			st.ready.insert(list[i]);
+			if (r.outcome == Outcome::Written) {
+				++st.written;
+				++(r.sliced ? st.sliced : st.reencoded);
+			} else {
+				++st.unchanged;
+			}
+		}
+	}
+	if (!now.empty() || parsed)
+		writeTilingManifest(out, header, now);
 	return st;
 }
 

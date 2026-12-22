@@ -27,6 +27,7 @@ void forEachField(std::span<const uint8_t> data, const std::function<void(Sig, s
 struct WalkContext {
 	Sig topLabel = 0;     // record type of the top group being walked
 	uint32_t world = 0;   // file-local WRLD formid while inside its children group
+	uint32_t cell = 0;    // file-local CELL formid while inside its children group
 	int32_t groupType = GroupType::Top;
 };
 

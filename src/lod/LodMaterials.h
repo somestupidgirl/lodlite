@@ -31,6 +31,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace lodlite::render {
@@ -78,6 +79,13 @@ std::string texturesPath(const std::string& p);
 
 // textures\pbr\a\b.dds -> textures\lodlite\pbr\a\b.dds: where LOD finds the converted copy.
 std::string pbrLodTexturePath(const std::string& pbrDiffuse);
+
+// Non-atlased tiling LOD textures larger than this on either side are mip-sliced into
+// textures\lodlite\tiling\<path> so 2K/4K/8K texture packs do not pull gigabytes of top mips
+// into VRAM across distant LOD chunks.
+inline constexpr uint32_t kMaxTilingLodTextureSize = 512;
+// textures\a\b.dds -> textures\lodlite\tiling\a\b.dds.
+std::string tilingLodTexturePath(const std::string& srcTexture);
 
 // One MODS entry of a base, resolved to its texture set's files: the game shows them on the full
 // model's shape of that 3D name. diffuse empty: the set is not loaded or has no diffuse (ignored).
@@ -169,10 +177,25 @@ struct PbrLodTextureStats {
 // A copy whose source is gone or failed keeps its manifest line (removeUnusedPbrLodTextures deletes it).
 // Sources are read and converted on `threads` threads (0 = one per core).
 PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const std::filesystem::path& out,
-	render::Gpu* gpu, unsigned threads, const PbrLodTone& tone = {}, uint32_t maxSize = 1024);
+	render::Gpu* gpu, unsigned threads, const PbrLodTone& tone = {}, uint32_t maxSize = 512);
 // Every copy the manifest lists is in place (true when there is no manifest: nothing written yet).
-bool pbrLodTexturesPresent(const std::filesystem::path& out, const PbrLodTone& tone = {}, uint32_t maxSize = 1024);
+bool pbrLodTexturesPresent(const std::filesystem::path& out, const PbrLodTone& tone = {}, uint32_t maxSize = 512);
 // Deletes the listed copies whose LOD texture path (lower case) is not in inUse; returns how many.
 size_t removeUnusedPbrLodTextures(const std::filesystem::path& out, const std::set<std::string>& inUse);
+
+struct TilingLodTextureStats {
+	size_t written = 0, unchanged = 0, failed = 0;
+	size_t sliced = 0, reencoded = 0;
+	std::vector<std::string> failedPaths;
+	std::unordered_set<std::string> ready;  // source paths (lower textures\...) whose tiling copy is on disk
+};
+
+// Writes <= maxSize copies of non-atlased tiling LOD textures below 'out' (tilingLodTexturePath)
+// using zero-reencode mip slicing whenever the source DDS carries mipmaps. Incremental via
+// <out>\lodlite\tiling.manifest; returns ready source paths in stats.ready.
+TilingLodTextureStats writeTilingLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const std::filesystem::path& out,
+	render::Gpu* gpu, unsigned threads, uint32_t maxSize = kMaxTilingLodTextureSize);
+bool tilingLodTexturesPresent(const std::filesystem::path& out, uint32_t maxSize = kMaxTilingLodTextureSize);
+size_t removeUnusedTilingLodTextures(const std::filesystem::path& out, const std::set<std::string>& inUse);
 
 }

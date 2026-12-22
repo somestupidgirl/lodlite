@@ -97,6 +97,7 @@ struct WorldLodStats {
 	OcclusionFileStats occlusion;                 // lodlite\<world>.tvdt (OcclusionFile)
 	PbrLodTextureStats pbrTextures;               // LOD copies of PBR albedo (LodMaterials)
 	TexGenTextureStats texGenTextures;            // stitched LOD textures (TexGenTextures)
+	TilingLodTextureStats tilingTextures;         // mip-sliced <= 512px tiling LOD textures (LodMaterials)
 	ObjectAtlasStats objectAtlas;                 // object LOD atlas (ObjectAtlas)
 	unsigned threads = 0;
 	double collectSeconds = 0, treeSeconds = 0, chunkSeconds = 0, textureSeconds = 0, atlasSeconds = 0, totalSeconds = 0;
@@ -182,7 +183,7 @@ size_t removeSeasonLod(const std::filesystem::path& out, std::string_view worldE
 // worlds are built: a chunk not yet rewritten still points at its old textures. Nothing is
 // deleted while a manifest line does not list its textures (written before they were listed).
 struct UnusedLodTextures {
-	size_t pbr = 0, texGen = 0;
+	size_t pbr = 0, texGen = 0, tiling = 0;
 };
 UnusedLodTextures removeUnusedLodTextures(const std::filesystem::path& out);
 

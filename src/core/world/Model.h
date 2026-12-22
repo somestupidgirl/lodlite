@@ -91,6 +91,8 @@ struct Placement {
 	// overlapping duplicate geometry.
 	bool isFullLod() const;
 	uint16_t plugin = 0;            // load-order entry of the winning record
+	std::array<int, 2> ownerCell{}; // exterior CELL XCLC grid of the winning non-persistent record
+	bool hasOwnerCell = false;      // true for non-persistent exterior refs inside a gridded CELL
 
 	std::array<int, 2> cell() const;  // exterior cell grid from position
 };
