@@ -41,8 +41,9 @@ struct RingList {
 	size_t unnamed = 0;    // refs left out: their plugin has no name in the load order
 	bool written = false;  // false: the file on disk already had these lines
 };
+// listName: the name the list goes by, the world's editor ID when empty (a season's: "Tamriel.WIN").
 RingList writeRingList(const std::filesystem::path& out, const world::WorldModel& model, const world::Worldspace& world,
-	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation);
+	const std::unordered_set<uint32_t>& refs, const RotationConvention& rotation, std::string_view listName = {});
 // Engine mode: no list. True when one was there.
 bool removeRingList(const std::filesystem::path& out, std::string_view worldEditorId);
 // The whole-build check: the list is there exactly in ring mode.

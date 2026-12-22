@@ -71,6 +71,11 @@ public:
 	// Lookup only, for impostors get() already produced; safe from several threads while no
 	// get() runs.
 	const TreeImpostor* find(const std::string& model) const;
+	// Drops the impostors held in memory (a few MB each: colour, normal and depth per view), keeping
+	// each one's key, so a later get() reloads it from its cache file without reading the model
+	// again. Call between world builds: a run of every world and season otherwise held every
+	// tree it met (about 8 GB). Pointers from get() and find() are invalid after it.
+	void release();
 
 	struct Stats {
 		size_t baked = 0, loaded = 0, failed = 0;
@@ -90,6 +95,7 @@ private:
 	TreeBakeConfig cfg_;
 	std::unique_ptr<render::ViewBaker> baker_;
 	std::unordered_map<std::string, std::unique_ptr<TreeImpostor>> trees_;  // null entry = failed
+	std::unordered_map<std::string, uint64_t> releasedKeys_;  // by path: impostors release() dropped
 	std::unordered_map<std::string, uint64_t> textureHashes_;  // this run, by path
 	// Texture content hashes by stamp, kept in <dir>\textures.memo: reading every tree texture
 	// again took seconds on each start.

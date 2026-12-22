@@ -88,4 +88,30 @@ const LandCellLayers* TerrainLayers::cell(int x, int y) const
 	return it == cells_.end() ? nullptr : &it->second;
 }
 
+TerrainLayers TerrainLayers::withTextureSwaps(const std::unordered_map<uint32_t, uint32_t>& swaps, size_t* swappedCells) const
+{
+	TerrainLayers r = *this;
+	size_t changed = 0;
+	auto swap = [&](uint32_t& t) {
+		if (const auto it = swaps.find(t); it != swaps.end() && it->second != t) {
+			t = it->second;
+			return true;
+		}
+		return false;
+	};
+	if (!swaps.empty())
+		for (auto& [k, c] : r.cells_) {
+			bool any = false;
+			for (auto& q : c.quadrants) {
+				any |= swap(q.base);
+				for (auto& a : q.alpha)
+					any |= swap(a.texture);
+			}
+			changed += any;
+		}
+	if (swappedCells)
+		*swappedCells = changed;
+	return r;
+}
+
 }
