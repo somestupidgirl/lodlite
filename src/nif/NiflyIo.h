@@ -11,10 +11,17 @@
 
 namespace lodlite::nif {
 
+// The longest header string nifly reads whole (NiString::Read's buffer). A longer one is cut there
+// and its remaining bytes are read as the header's next fields: nifly then reads the group count
+// from text (an HDT-SMP physics string of '1's made 825 million groups, a 3 GB allocation, per
+// read of a Banner Physics banner) and the rest of the file as garbage.
+inline constexpr uint32_t kNiflyMaxString = 2048;
+
 // Zero-allocation header check before passing untrusted mod NIF bytes to nifly::NifFile::Load.
 // nifly resizes vectors directly from header counts (numBlocks, numBlockTypes, numStrings, etc.)
 // without checking against stream length, so a corrupt NIF can trigger a multi-GB allocation.
-inline bool validNifHeader(const std::vector<uint8_t>& bytes)
+// stringTable: where the header's string count is (0: no string table).
+inline bool validNifHeader(const std::vector<uint8_t>& bytes, size_t* stringTable = nullptr)
 {
 	if (bytes.size() < 32)
 		return false;
@@ -118,6 +125,8 @@ inline bool validNifHeader(const std::vector<uint8_t>& bytes)
 	}
 
 	if (vfile >= 0x14010001u) {
+		if (stringTable)
+			*stringTable = off;
 		uint32_t numStrings = 0, maxStringLen = 0;
 		if (!rd32(numStrings) || !rd32(maxStringLen))
 			return false;
@@ -134,12 +143,52 @@ inline bool validNifHeader(const std::vector<uint8_t>& bytes)
 	return true;
 }
 
+// The file with every header string longer than kNiflyMaxString cut to it, so nifly reads the
+// header as written; empty when none is. Blocks name strings by index, so nothing else moves;
+// what is cut (physics configs such as HDT-SMP's) is nothing LOD reads. stringTable: from
+// validNifHeader, which checked every length against the file.
+inline std::string withShortHeaderStrings(const std::vector<uint8_t>& bytes, size_t stringTable)
+{
+	auto rd32 = [&](size_t at) {
+		uint32_t v = 0;
+		std::memcpy(&v, bytes.data() + at, 4);
+		return v;
+	};
+	const uint32_t numStrings = rd32(stringTable);
+	size_t at = stringTable + 8;
+	bool longOne = false;
+	for (uint32_t i = 0; i < numStrings && !longOne; ++i) {
+		const uint32_t len = rd32(at);
+		longOne = len > kNiflyMaxString;
+		at += 4 + size_t(len);
+	}
+	if (!longOne)
+		return {};
+	std::string out(reinterpret_cast<const char*>(bytes.data()), stringTable + 8);
+	uint32_t maxLen = 0;
+	at = stringTable + 8;
+	for (uint32_t i = 0; i < numStrings; ++i) {
+		const uint32_t len = rd32(at), kept = len < kNiflyMaxString ? len : kNiflyMaxString;
+		maxLen = kept > maxLen ? kept : maxLen;
+		out.append(reinterpret_cast<const char*>(&kept), 4);
+		out.append(reinterpret_cast<const char*>(bytes.data() + at + 4), kept);
+		at += 4 + size_t(len);
+	}
+	std::memcpy(out.data() + stringTable + 4, &maxLen, 4);
+	out.append(reinterpret_cast<const char*>(bytes.data() + at), bytes.size() - at);
+	return out;
+}
+
 inline bool load(const std::vector<uint8_t>& bytes, nifly::NifFile& nif)
 {
-	if (!validNifHeader(bytes))
+	size_t stringTable = 0;
+	if (!validNifHeader(bytes, &stringTable))
 		return false;
 	try {
-		std::istringstream in(std::string(bytes.begin(), bytes.end()), std::ios::binary);
+		std::string data = stringTable ? withShortHeaderStrings(bytes, stringTable) : std::string{};
+		if (data.empty())
+			data.assign(bytes.begin(), bytes.end());
+		std::istringstream in(std::move(data), std::ios::binary);
 		return nif.Load(in) == 0;
 	} catch (...) {
 		return false;
