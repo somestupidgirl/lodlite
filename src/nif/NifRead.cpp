@@ -3,6 +3,8 @@
 #include "NiflyIo.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <stdexcept>
@@ -146,6 +148,8 @@ namespace {
 			m.emissive = {ls->emissiveColor.x, ls->emissiveColor.y, ls->emissiveColor.z};
 			m.emissiveMult = ls->emissiveMultiple;
 			m.glossiness = ls->glossiness;
+			m.softLighting = ls->softlighting;
+			m.rimPower = ls->rimlightPower;
 			m.specular = {ls->specularColor.x, ls->specularColor.y, ls->specularColor.z};
 			m.specularStrength = ls->specularStrength;
 			m.alpha = ls->alpha;
@@ -173,6 +177,50 @@ std::string Material::key() const
 		shaderType, flags1, flags2, hasAlpha, alphaFlags, alphaThreshold, uvOffset[0], uvOffset[1], uvScale[0], uvScale[1],
 		emissive[0], emissive[1], emissive[2], emissiveMult, glossiness, specular[0], specular[1], specular[2], specularStrength, alpha);
 	return k + buf;
+}
+
+std::optional<std::vector<uint8_t>> withSphereNormals(const std::vector<uint8_t>& bytes, const std::array<float, 3>& centre)
+{
+	try {
+		NifFile nif;
+		if (!load(bytes, nif))
+			return std::nullopt;
+		size_t changed = 0;
+		for (NiShape* shape : nif.GetShapes()) {
+			std::string name = shape->name.get();
+			std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			if (name.find("spherenormals") == std::string::npos || hiddenInTree(nif, shape) || shape->IsSkinned())
+				continue;
+			auto* tri = dynamic_cast<BSTriShape*>(shape);
+			std::vector<Vector3> verts;
+			const auto* norms = nif.GetNormalsForShape(shape);
+			if (!tri || !nif.GetVertsForShape(shape, verts) || !norms || norms->size() != verts.size())
+				continue;
+			const MatTransform t = globalTransform(nif, shape);
+			// A model-space direction back in shape space: component i is its dot product with the
+			// shape's axis i in model space (the rotation is orthonormal; scale goes with the normalize).
+			const Vector3 ax[3] = {t.rotation * Vector3(1.0f, 0.0f, 0.0f), t.rotation * Vector3(0.0f, 1.0f, 0.0f), t.rotation * Vector3(0.0f, 0.0f, 1.0f)};
+			std::vector<Vector3> out(*norms);
+			for (size_t i = 0; i < verts.size(); ++i) {
+				const Vector3 p = t.ApplyTransform(verts[i]);
+				const float dx = p.x - centre[0], dy = p.y - centre[1], dz = p.z - centre[2];
+				const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+				if (len <= 1e-4f)
+					continue;
+				out[i] = Vector3((ax[0].x * dx + ax[0].y * dy + ax[0].z * dz) / len, (ax[1].x * dx + ax[1].y * dy + ax[1].z * dz) / len,
+					(ax[2].x * dx + ax[2].y * dy + ax[2].z * dz) / len);
+			}
+			tri->SetNormals(out);
+			tri->CalcTangentSpace();
+			++changed;
+		}
+		if (!changed)
+			return std::nullopt;
+		return save(nif);
+	}
+	catch (...) {
+		return std::nullopt;
+	}
 }
 
 std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes)

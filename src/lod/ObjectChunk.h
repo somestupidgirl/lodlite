@@ -104,12 +104,50 @@ struct ChunkRef {
 	const world::Worldspace* world = nullptr;
 };
 
+// DynDOLOD's CrownBrightness / TrunkBrightness / FlatTrunkBrightness: multiplied into the vertex
+// colours (RGB, clamped to 0..1; a shape without colours counts as white) of the parts of tree LOD
+// models (trees, and statics drawing a 3D tree LOD model) whose shape name contains "crown",
+// "trunk" or "flattrunk", case-blind (a flattrunk part takes FlatTrunkBrightness only; hybrid models
+// name their parts so). 1: unchanged.
+struct TreeBrightness {
+	float crown = 1, trunk = 1, flatTrunk = 1;
+	bool any() const { return crown != 1 || trunk != 1 || flatTrunk != 1; }
+	float of(std::string_view shapeName) const;  // 1 for a shape with none of the names
+};
+
+// DynDOLOD's shape-name terms ("Shape Names" on its 3D tree LOD model help): case-blind substrings
+// of a LOD model's shape names, for any LOD model file in object LOD (generated models have none).
+// crown / trunk / flattrunk are TreeBrightness'; donothing and scalexy ("not used") change nothing.
+// A LOD model whose file name holds "passthru" (<tree>_<CRC32>passthru_lod.nif) is passthru in
+// every shape.
+//  passthru       keep the shape's shader: its flags (less those needing data a LOD shape lacks:
+//                 skinning, env / parallax / facegen / landscape maps, refraction, multi-layer),
+//                 slot 2 (glow / soft-light mask) and lighting effects; instead of lodlite's LOD flags
+//  noatlas        own texture, never the atlas
+//  usemipmaps     the texture's own mipmaps: lodlite paints atlas mips itself, so the part keeps its
+//                 own texture (DynDOLOD puts the source mips in the atlas)
+//  noreuv         UVs never moved by whole repeats to fit the atlas: outside 0..1, own texture
+//  fixednormals   normals not rotated with the reference (world normals)
+//  spherenormals  normals point away from the model's centre (bounds centre, at the model's base)
+struct ShapeTokens {
+	enum : uint8_t { PassThru = 1, NoAtlas = 2, UseMipmaps = 4, NoReuv = 8, FixedNormals = 16, SphereNormals = 32 };
+	static uint8_t of(std::string_view shapeName);
+	// PassThru when the file name holds "passthru": the bits every shape of the model has.
+	static uint8_t ofModel(std::string_view lodModelPath);
+};
+// The point spherenormals normals point away from: XY centre of the bounds of all the model's parts,
+// at their lowest Z (model space); 0,0,0 for a model with no vertices.
+std::array<float, 3> sphereNormalsCentre(const std::vector<nif::Mesh>& parts);
+
+// The terms in any shape of a LOD model, with ofModel's: 0 for none (and for a model that cannot be read).
+uint8_t modelShapeTokens(const std::string& lodModelPath, MeshCache& meshes);
+
 // The LOD model a base uses at one level: a file-name match for its model, else for a model
 // an earlier plugin gave it (generators rename meshes, LOD models keep the original name),
 // else its MNAM (statics). Path as found: file-name matches start with meshes\\, MNAM does not.
 struct LodModelChoice {
 	std::string path;
-	const char* source = "";  // "file name", "file name (earlier model)", "MNAM" or "generated"
+	const char* source = "";  // "file name", "file name (earlier model)", "MNAM", "generated" or "3D tree LOD"
 	bool generated = false;   // path is an autoLodPath: simplified from the full model (AutoLod)
 };
 std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets);
@@ -130,8 +168,17 @@ bool isRockClutter(const world::BaseObject& base);
 // finer for skyline objects; with autoLod, a model generated from the full model when no shipped
 // one exists (refs below AutoLodConfig::minSize are dropped by classifyRef, not here, so the input
 // hash needs no model read). The chunk builder and the chunk input hash both use it.
+// tree3d (ultra tree LOD at this level): trees and tree statics take their 3D tree LOD model
+// (LodModelIndex::findTree3d) before anything else, when every texture it names exists (hybrid
+// models name TexGen's trunk billboards; without them the tree stays a billboard), and when the
+// tree is at least tree3dMinHeight tall: the full model's height above its origin x scale, as
+// billboards measure it (TreeLodRules::minHeight; the 3D model's when the full one cannot be read).
+// A shorter tree falls through to the other rules, so it gets no tree LOD, like a short billboard.
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr);
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr, bool tree3d = false, float tree3dMinHeight = 0);
+
+// A model's top: the highest Z of its parts in model space (nullopt when it cannot be read or is empty).
+std::optional<float> modelTop(const std::string& meshPath, MeshCache& meshes);
 
 // Every ref of a world and its merged child worlds, sorted by FormID.
 struct ChildWorldLod;
@@ -208,6 +255,12 @@ struct ChunkRequest {
 	// Always-present refs promoted to runtime dynamic LOD (animated windmills, waterfalls, ships, fires):
 	// omitted from static BTO chunks so no frozen copy draws under the animated runtime clone.
 	const std::unordered_set<uint32_t>* dynamicRefs = nullptr;
+	// Ultra tree LOD at this chunk's level: trees with a 3D tree LOD model draw it instead of a
+	// billboard (refLodModel tree3d).
+	bool ultraTrees = false;
+	float tree3dMinHeight = 300;  // TreeLodRules::minHeight for those 3D trees (refLodModel)
+	// Vertex colour factors for the crown / trunk parts of tree LOD models.
+	TreeBrightness treeBrightness;
 	// Non-atlased tiling source textures (lower textures\...) whose <= 512px copies exist at
 	// tilingLodTexturePath(src). Null: shapes keep their original texture paths.
 	const std::unordered_set<std::string>* tilingTextures = nullptr;
