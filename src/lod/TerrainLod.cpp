@@ -5,6 +5,7 @@
 #include "util/Files.h"
 #include "util/Hash.h"
 #include "util/Parallel.h"
+#include "util/Text.h"
 #include "util/Time.h"
 #include "vfs/AssetSource.h"
 #include "world/Terrain.h"
@@ -14,10 +15,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -45,15 +48,18 @@ namespace {
 		return b;
 	}
 
-	std::string keysPath(std::string_view world) { return std::format("lodlite\\{}.terrain", vfs::normalizePath(world)); }
+	std::string keysPath(std::string_view world, std::string_view season)
+	{
+		return season.empty() ? std::format("lodlite\\{}.terrain", vfs::normalizePath(world)) : std::format("lodlite\\{}.{}.terrain", vfs::normalizePath(world), lower(season));
+	}
 
 	constexpr std::string_view kKeysHeader = "lodlite terrain 1";
 
 	// The header, then "level x y key" per line (key 0: being built, so never current).
-	Keys loadKeys(const fs::path& out, std::string_view world)
+	Keys loadKeys(const fs::path& out, std::string_view world, std::string_view season = {})
 	{
 		Keys keys;
-		std::ifstream in(pathBelow(out, keysPath(world)));
+		std::ifstream in(pathBelow(out, keysPath(world, season)));
 		if (std::string header; !std::getline(in, header) || header != kKeysHeader)
 			return keys;
 		int l = 0, x = 0, y = 0;
@@ -63,19 +69,57 @@ namespace {
 		return keys;
 	}
 
-	void writeKeys(const fs::path& out, std::string_view world, const Keys& keys)
+	void writeKeys(const fs::path& out, std::string_view world, std::string_view season, const Keys& keys)
 	{
 		std::string text = std::format("{}\n", kKeysHeader);
 		for (const auto& [id, k] : keys)
 			text += std::format("{} {} {} {:016x}\n", std::get<0>(id), std::get<1>(id), std::get<2>(id), k);
-		replaceFile(pathBelow(out, keysPath(world)), text);
+		replaceFile(pathBelow(out, keysPath(world, season)), text);
 	}
 
 	// The mesh first: what the game reads, so a check finds a half-written node by it too.
-	std::array<std::string, 3> nodeFiles(std::string_view world, const NodeId& n)
+	std::array<std::string, 3> nodeFiles(std::string_view world, const NodeId& n, std::string_view season = {})
 	{
 		const auto [l, x, y] = n;
-		return {terrainTilePath(world, l, x, y), terrainTexturePath(world, l, x, y), terrainTexturePath(world, l, x, y, true)};
+		return {terrainTilePath(world, l, x, y, season), terrainTexturePath(world, l, x, y, false, season), terrainTexturePath(world, l, x, y, true, season)};
+	}
+
+	// dst as hard links to src (all below out), copies where a link cannot be made; false when a
+	// file could not be put in place.
+	bool linkFiles(const fs::path& out, const std::array<std::string, 3>& src, const std::array<std::string, 3>& dst)
+	{
+		for (size_t i = 0; i < src.size(); ++i) {
+			const fs::path from = pathBelow(out, src[i]), to = pathBelow(out, dst[i]);
+			std::error_code ec;
+			fs::create_directories(to.parent_path(), ec);
+			fs::remove(to, ec);
+			fs::create_hard_link(from, to, ec);
+			if (ec && !fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec))
+				return false;
+		}
+		return true;
+	}
+
+	// <world>.<level>.<x>.<y>.btr (the default name; seasonal ones do not parse).
+	std::optional<NodeId> parseTileName(std::string_view name, std::string_view world)
+	{
+		if (!name.ends_with(".btr"))
+			return std::nullopt;
+		name.remove_suffix(4);
+		int v[3]{};
+		for (int i = 2; i >= 0; --i) {
+			const size_t dot = name.rfind('.');
+			if (dot == std::string_view::npos)
+				return std::nullopt;
+			const char* end = name.data() + name.size();
+			const auto [ptr, ec] = std::from_chars(name.data() + dot + 1, end, v[i]);
+			if (ec != std::errc{} || ptr != end)
+				return std::nullopt;
+			name = name.substr(0, dot);
+		}
+		if (!iequals(name, world))
+			return std::nullopt;
+		return NodeId{v[0], v[1], v[2]};
 	}
 
 	bool present(const fs::path& out, const std::array<std::string, 3>& files)
@@ -202,7 +246,9 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 	const auto fallback = defaultTerrainMaterial(in.assets, cfg.defaultDiffuse, cfg.defaultNormal);
 	const auto nodes = landNodes(in.terrain, in.tree);
 	const NodeKeys nodeKey(in, cfg, fallback);
-	const Keys old = loadKeys(out, in.world);
+	const bool seasonal = !in.season.empty();
+	const Keys old = loadKeys(out, in.world, in.season);
+	const Keys defaults = seasonal ? loadKeys(out, in.world) : Keys{};  // the default build's: nodes with the same key are linked
 	{
 		// Listed before anything is written, so an interrupted run's new files are still found and
 		// removed later.
@@ -210,22 +256,31 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 		for (const Node& n : nodes)
 			pending.try_emplace({n.level, n.x, n.y}, 0);
 		if (pending.size() != old.size())
-			writeKeys(out, in.world, pending);
+			writeKeys(out, in.world, in.season, pending);
 	}
 
 	TerrainTextureCache textures(in.assets);
 	const TerrainBakeInputs bake{in.layers, in.terrain, in.model, in.assets, in.tree, in.world, fallback, textures};
 	std::vector<uint64_t> keys(nodes.size());  // 0: nothing written (no LAND after all)
-	std::vector<uint8_t> built(nodes.size());
+	std::vector<uint8_t> built(nodes.size());  // 1: baked, 2: linked to the default build's files
 	std::mutex statsMutex;
 	parallelFor(nodes.size(), cfg.threads, [&](size_t i) {
 		const Node& n = nodes[i];
 		const NodeId id{n.level, n.x, n.y};
-		const auto files = nodeFiles(in.world, id);
+		const auto files = nodeFiles(in.world, id, in.season);
 		const uint64_t key = nodeKey(n);
 		if (const auto it = old.find(id); it != old.end() && it->second == key && present(out, files)) {
 			keys[i] = key;
 			return;
+		}
+		// No swapped land texture in the node: its key is the default build's, so are its files.
+		if (const auto d = defaults.find(id); seasonal && d != defaults.end() && d->second == key) {
+			const auto from = nodeFiles(in.world, id);
+			if (present(out, from) && linkFiles(out, from, files)) {
+				keys[i] = key;
+				built[i] = 2;
+				return;
+			}
 		}
 		const auto tile = buildTerrainTile(in.terrain, n.level, n.x, n.y, cfg.mesh);
 		TerrainBakeStats bs;
@@ -234,7 +289,7 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 			return;
 		replaceFile(pathBelow(out, files[1]), render::encodeDds(tex->diffuse, {.format = render::DdsFormat::BC1, .linearLightMips = true}));
 		replaceFile(pathBelow(out, files[2]), render::encodeDds(tex->normal, {.format = render::DdsFormat::BC1}));
-		replaceFile(pathBelow(out, files[0]), writeTerrainTile(*tile, in.world, n.level, n.x, n.y));
+		replaceFile(pathBelow(out, files[0]), writeTerrainTile(*tile, in.world, n.level, n.x, n.y, in.season));
 		keys[i] = key;
 		built[i] = 1;
 		std::lock_guard lock(statsMutex);
@@ -249,32 +304,66 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const fs::path& out,
 		if (!keys[i])
 			continue;
 		++ls.nodes;
-		++(built[i] ? ls.built : ls.unchanged);
+		++(built[i] == 1 ? ls.built : built[i] == 2 ? ls.linked : ls.unchanged);
 		now[{n.level, n.x, n.y}] = keys[i];
 	}
+	if (seasonal) {
+		// The nodes left to the installed terrain LOD: the plugin asks for them by their seasonal
+		// name too, so they get a copy, unless a mod ships the seasonal file itself.
+		const std::string folder = "meshes\\terrain\\" + vfs::normalizePath(in.world);
+		std::vector<NodeId> installed;
+		in.assets.listFiles(folder, [&](const std::string& p) {
+			if (p.size() > folder.size() + 1 && p.find('\\', folder.size() + 1) == std::string::npos)
+				if (const auto id = parseTileName(std::string_view(p).substr(folder.size() + 1), in.world); id && !now.contains(*id))
+					installed.push_back(*id);
+		});
+		for (const NodeId& id : installed) {
+			const auto from = nodeFiles(in.world, id), to = nodeFiles(in.world, id, in.season);
+			if (in.assets.stamp(to[0]))
+				continue;  // a mod has this node's seasonal tile
+			Fnv h;
+			h.add(uint32_t{0x1257A11}).add(kTerrainLodVersion);  // "installed copy", not a node key
+			for (const auto& f : from)
+				h.str(f).add(in.assets.stamp(f));
+			if (const auto it = old.find(id); it != old.end() && it->second == h.h && present(out, to)) {
+				now[id] = h.h;
+				++st.installedKept;
+				continue;
+			}
+			std::array<std::optional<std::vector<uint8_t>>, 3> bytes;
+			for (size_t k = 0; k < from.size(); ++k)
+				bytes[k] = in.assets.read(from[k]);
+			if (!bytes[0] || !bytes[1] || !bytes[2])
+				continue;  // not a whole tile (no textures): nothing to copy
+			for (size_t k = 0; k < to.size(); ++k)
+				replaceFile(pathBelow(out, to[k]), *bytes[k]);
+			now[id] = h.h;
+			++st.installedCopies;
+		}
+	}
 	for (const auto& [id, k] : old)
-		if (!now.contains(id) && remove(out, nodeFiles(in.world, id)))
+		if (!now.contains(id) && remove(out, nodeFiles(in.world, id, in.season)))
 			++st.levels[std::get<0>(id)].removed;
-	writeKeys(out, in.world, now);
+	writeKeys(out, in.world, in.season, now);
 	st.decodes = textures.decodes();
 	st.unreadable = textures.unreadable();
 	st.seconds = secondsSince(t0);
 	return st;
 }
 
-size_t removeTerrainLod(const fs::path& out, std::string_view world)
+size_t removeTerrainLod(const fs::path& out, std::string_view world, std::string_view season)
 {
 	size_t n = 0;
-	for (const auto& [id, k] : loadKeys(out, world))
-		n += remove(out, nodeFiles(world, id));
+	for (const auto& [id, k] : loadKeys(out, world, season))
+		n += remove(out, nodeFiles(world, id, season));
 	std::error_code ec;
-	return n + (fs::remove(pathBelow(out, keysPath(world)), ec) ? 1 : 0);
+	return n + (fs::remove(pathBelow(out, keysPath(world, season)), ec) ? 1 : 0);
 }
 
-bool terrainLodPresent(const fs::path& out, std::string_view world)
+bool terrainLodPresent(const fs::path& out, std::string_view world, std::string_view season)
 {
-	for (const auto& [id, k] : loadKeys(out, world))
-		if (!present(out, nodeFiles(world, id)))
+	for (const auto& [id, k] : loadKeys(out, world, season))
+		if (!present(out, nodeFiles(world, id, season)))
 			return false;
 	return true;
 }

@@ -63,6 +63,7 @@ struct Args {
 	bool texGenDerive = true;           // world / chunk: rules fitted from shipped LOD textures that have none (TexGenDerivedRules)
 	bool terrainTiles = true;           // world: terrain LOD meshes and textures from LAND (lod/TerrainLod; 0: none, an earlier build's deleted)
 	bool terrainVertexColors = true;    // world / terraintile --textures: bake LAND vertex colors (VCLR) into terrain LOD diffuse textures
+	bool seasons = true;                // world: Seasons of Skyrim seasonal object and terrain LOD when its DLL is installed (lod/Seasons; 0: none, an earlier build's deleted)
 	bool force = false;                 // world: build even when the inputs match the last complete build
 	bool terrain = false;               // refs: each ref of the area with the terrain height under it
 	bool autoLod = true;                // world / chunk: LOD models simplified from full models for objects that have none

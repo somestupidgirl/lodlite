@@ -220,12 +220,36 @@ const TreeImpostor* TreeImpostorCache::find(const std::string& model) const
 	return it == trees_.end() ? nullptr : it->second.get();
 }
 
+void TreeImpostorCache::release()
+{
+	for (auto it = trees_.begin(); it != trees_.end();)
+		if (it->second) {  // failed and empty models stay: nothing to hold, nothing to try again
+			released_[it->first] = {it->second->key, std::move(it->second->deps)};
+			it = trees_.erase(it);
+		} else
+			++it;
+}
+
 const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 {
 	const std::string path = meshPath(model);
 	if (auto it = trees_.find(path); it != trees_.end())
 		return it->second.get();
 	auto& slot = trees_[path];
+	if (const auto rk = released_.find(path); rk != released_.end()) {  // dropped by release(): its file has it
+		auto t = std::make_unique<TreeImpostor>();
+		t->model = path;
+		t->key = rk->second.key;
+		t->set = cfg_.views;
+		std::error_code ec;
+		const auto file = dir_ / std::format("{:016x}.bin", rk->second.key);
+		if (std::filesystem::is_regular_file(file, ec) && deserialize(readFile(file), *t) && t->views.size() == treeViews(cfg_.views).size()) {
+			t->deps = rk->second.deps;  // the next world records them too
+			slot = std::move(t);
+			return slot.get();
+		}
+		released_.erase(rk);  // the file went: from the model, as the first time
+	}
 
 	auto bytes = assets_.read(path);
 	auto meshes = bytes ? nif::readMeshes(*bytes) : std::nullopt;

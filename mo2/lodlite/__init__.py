@@ -97,6 +97,11 @@ class Lodlite(mobase.IPluginTool):
                 "Bake landscape vertex colors (LAND VCLR) into terrain LOD textures (disable if a mod or shader disables landscape vertex colors in game)",
                 True,
             ),
+            mobase.PluginSetting(
+                "seasons",
+                "Build seasonal LOD for Seasons of Skyrim (WIN/SPR/SUM/AUT object and terrain LOD from its Data\\Seasons swap files) when po3_SeasonsOfSkyrim.dll is installed",
+                True,
+            ),
         ]
 
     def _setting(self, key: str):
@@ -271,6 +276,8 @@ class Lodlite(mobase.IPluginTool):
             pass
         if not self._bool_setting("terrain_vertex_colors", True):
             args += ["--terrain-vertex-colors", "0"]
+        if not self._bool_setting("seasons", True):
+            args += ["--seasons", "0"]
         if force:
             args += ["--force", "1"]
         return self._build(cli, args, out_dir, Path(self._org.basePath()) / "logs" / "lodlite.log", for_launch)
