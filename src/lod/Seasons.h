@@ -18,10 +18,11 @@
 //     [Summer], [Autumn]) Worldspaces (editor IDs, |-separated) and the true/false switches
 //     Activators, Furniture, Movable Statics, Statics, Trees, Flora, Object LOD, Terrain LOD, Tree LOD;
 //     [Winter] Ignore auto generated WIN formswap and Skip ... for the generated file.
-//   Seasons\*_WIN.ini, *_SPR.ini, *_SUM.ini, *_AUT.ini (name order, later files win): [Worldspaces]
+//   Seasons\*_WIN.ini, *_SPR.ini, *_SUM.ini, *_AUT.ini (case-sensitive name order, later files win): [Worldspaces]
 //     editor IDs as keys; [LandTextures] [Activators] [Furniture] [MovableStatics] [Statics] [Trees]
 //     [Flora]: "original|replacement" lines, each "0xID~Plugin.esp" or an editor ID.
-//     Seasons\MainFormSwap_WIN.ini is the one the plugin generates in game (snow variants).
+//     Seasons\MainFormSwap_WIN.ini is the one the plugin generates in game (snow variants); it is read before
+//     the others, so they override it.
 // The swaps themselves need the world model (resolveSeasonSwaps).
 #include "esp/LoadOrder.h"
 #include "vfs/AssetSource.h"

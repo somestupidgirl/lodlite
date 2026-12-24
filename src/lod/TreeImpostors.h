@@ -95,7 +95,11 @@ private:
 	TreeBakeConfig cfg_;
 	std::unique_ptr<render::ViewBaker> baker_;
 	std::unordered_map<std::string, std::unique_ptr<TreeImpostor>> trees_;  // null entry = failed
-	std::unordered_map<std::string, uint64_t> releasedKeys_;  // by path: impostors release() dropped
+	struct Released {
+		uint64_t key = 0;
+		std::vector<std::string> deps;  // the cache file does not hold them
+	};
+	std::unordered_map<std::string, Released> released_;  // by path: impostors release() dropped
 	std::unordered_map<std::string, uint64_t> textureHashes_;  // this run, by path
 	// Texture content hashes by stamp, kept in <dir>\textures.memo: reading every tree texture
 	// again took seconds on each start.

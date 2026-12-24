@@ -18,6 +18,13 @@ public:
 	virtual std::optional<std::vector<uint8_t>> read(std::string_view dataPath) const = 0;
 	// Where the winning copy lives (for reports): a folder or archive name.
 	virtual std::string origin(std::string_view dataPath) const = 0;
+	// File name of the winning copy in its own upper and lower case, for order that depends on it
+	// (paths here are lower case). Default: the name as in the normalized path.
+	virtual std::string fileName(std::string_view dataPath) const
+	{
+		const std::string p = normalizePath(dataPath);
+		return p.substr(p.find_last_of('\\') + 1);
+	}
 	// Every file under a Data-relative folder (normalized), loose and archived, each once.
 	virtual void listFiles(std::string_view folder, const std::function<void(const std::string&)>& fn) const = 0;
 	// Identity of the winning copy without reading it: changes when another copy wins or the

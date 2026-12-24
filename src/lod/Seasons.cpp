@@ -182,13 +182,22 @@ SeasonsConfig readSeasonsConfig(const vfs::AssetSource& assets, bool enabled)
 	if (cfg.seasonType == 0)
 		cfg.notes.push_back("Season Type = 0 (seasons disabled): no seasonal LOD");
 
-	// Swap files directly in Seasons\, by name.
-	std::vector<std::string> files;
+	// Swap files directly in Seasons\, in the plugin's order (later files win): the winter file it
+	// generates, then the others by name as std::string sorts them, upper case before '_' before
+	// lower case. It leaves out any other file named *MainFormSwap*.
+	struct SwapFile {
+		std::string path, name;
+		bool generated;
+	};
+	std::vector<SwapFile> files;
 	assets.listFiles("seasons", [&](const std::string& p) {
-		if (p.ends_with(".ini") && std::ranges::count(p, '\\') == 1)
-			files.push_back(p);
+		if (!p.ends_with(".ini") || std::ranges::count(p, '\\') != 1)
+			return;
+		SwapFile f{p, assets.fileName(p), stemOf(p) == kGenerated};
+		if (f.generated || !f.name.contains("MainFormSwap"))
+			files.push_back(std::move(f));
 	});
-	std::ranges::sort(files);
+	std::ranges::sort(files, [](const SwapFile& a, const SwapFile& b) { return a.generated != b.generated ? a.generated : a.name < b.name; });
 
 	for (size_t i = 0; i < kSeasonSuffixes.size(); ++i) {
 		SeasonConfig s;
@@ -220,11 +229,10 @@ SeasonsConfig readSeasonsConfig(const vfs::AssetSource& assets, bool enabled)
 
 		const std::string tail = "_" + lower(s.suffix);
 		for (const auto& f : files) {
-			const std::string stem = stemOf(f);
-			if (!stem.ends_with(tail) || (stem == kGenerated && s.ignoreGenerated))
+			if (!stemOf(f.path).ends_with(tail) || (f.generated && s.ignoreGenerated))
 				continue;
-			s.swapFiles.push_back(f);
-			forEachLine(text(assets, f), [&](const std::string& section, const std::string& line) {
+			s.swapFiles.push_back(f.path);
+			forEachLine(text(assets, f.path), [&](const std::string& section, const std::string& line) {
 				if (section == "worldspaces") {
 					const std::string w = trim(std::string_view(line).substr(0, line.find('=')));
 					if (!w.empty())

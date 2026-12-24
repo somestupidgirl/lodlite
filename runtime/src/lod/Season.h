@@ -3,7 +3,9 @@
 // dynamic LOD use the lists lodlite_cli built from that season's swaps (Data\lodlite\<world>.<SUFFIX>.ring,
 // .standins, .dynamic and meshes\lodlite\standins\<world>.<SUFFIX>\; src/lod/Seasons.h on the CLI side).
 //
-// The season is worked out as Seasons of Skyrim does, from Data\SKSE\Plugins\po3_SeasonsOfSkyrim.ini:
+// The season is the one Seasons of Skyrim's exported GetCurrentSeason returns, so a season override
+// (its SetSeasonOverride, Papyrus or a save) counts. A version without that export: worked out as
+// Seasons of Skyrim does, without overrides, from Data\SKSE\Plugins\po3_SeasonsOfSkyrim.ini:
 // [Settings] Season Type 0 (off), 1-4 (always that season), 5 (by month: the month keys, with the
 // plugin's defaults). Nothing seasonal happens unless po3_SeasonsOfSkyrim.dll is in Data\SKSE\Plugins.
 

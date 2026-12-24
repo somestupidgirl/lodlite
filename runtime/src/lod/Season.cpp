@@ -98,6 +98,23 @@ namespace lodlite::lod
 			return a_season >= 1 && a_season <= 4 ? kSuffixes[static_cast<std::size_t>(a_season - 1)] : std::string_view{};
 		}
 
+		// Seasons of Skyrim's own answer (its exported GetCurrentSeason: 0 none, 1-4 as Season Type), which
+		// follows season overrides too. Null: not loaded, or a version without the export.
+		using GetCurrentSeason_t = std::uint32_t (*)();
+		GetCurrentSeason_t pluginSeason()
+		{
+			static const GetCurrentSeason_t fn = [] {
+				const auto module = REX::W32::GetModuleHandleW(L"po3_SeasonsOfSkyrim.dll");
+				const auto f = module ? reinterpret_cast<GetCurrentSeason_t>(REX::W32::GetProcAddress(module, "GetCurrentSeason")) : nullptr;
+				if (f)
+					logger::info("season: asking Seasons of Skyrim (GetCurrentSeason)");
+				else if (module)
+					logger::info("season: this Seasons of Skyrim does not export GetCurrentSeason: worked out from its settings, overrides not seen");
+				return f;
+			}();
+			return fn;
+		}
+
 		std::mutex mutex;
 		std::unordered_map<std::string, bool> listThere;  // under mutex: lower-case "<name>.<ext>" -> file exists
 		std::string lastLogged = "?";                     // under mutex
@@ -105,6 +122,8 @@ namespace lodlite::lod
 
 	std::string_view CurrentSeason()
 	{
+		if (const auto fn = pluginSeason())
+			return suffixOf(static_cast<int>(fn()));
 		const Config& c = config();
 		if (!c.installed || c.type == 0)
 			return {};

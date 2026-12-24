@@ -616,8 +616,9 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 	const int li = lodLevelIndex(level);
 	if (tree3d && lodModels && (base.kind == world::BaseKind::Tree || base.kind == world::BaseKind::Static)) {
 		auto model = lodModels->findTree3d(base.model, assets);
-		for (size_t i = 0; !model && i < base.earlierModels.size(); ++i)
-			model = lodModels->findTree3d(base.earlierModels[i], assets);
+		for (size_t i = 0; !model && i < base.earlierModels.size(); ++i)  // as chooseLodModel: not one made for a tree of another size
+			if (auto e = lodModels->findTree3d(base.earlierModels[i], assets); e && lodModels->fitsEarlier(base.model, base.earlierModels[i], *e, assets))
+				model = std::move(e);
 		auto texturesThere = [&](const std::string& path) {
 			const auto* parts = meshes.get(path);
 			return parts && !parts->empty() && std::ranges::all_of(*parts, [&](const nif::Mesh& m) {
@@ -923,7 +924,13 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 				}
 			}
 			// passthru: the part's own shader (ShapeTokens), so only parts with the same one share a shape.
-			const std::string glow = passthru ? m.material.textures[2] : std::string{};
+			std::string glow = passthru ? m.material.textures[2] : std::string{};
+			// Its mask goes to the game as it is, so it gets the check the diffuse and normal have above.
+			if (const std::string glowPath = texturesPath(glow); !glowPath.empty() && !glowPath.starts_with(kLodliteTextures) && req.assets &&
+				req.assets->stamp(glowPath) && !meshes.isLoadableTexture(glowPath)) {
+				++st.missingTextures[glowPath + " (unloadable DDS)"];
+				glow.clear();
+			}
 			const uint32_t flags1 = passthru ? (m.material.flags1 & ~kPassthruDrop1) | kPassFlags1 : pass ? kPassFlags1 : kObjFlags1;
 			const uint32_t flags2 = passthru ? (m.material.flags2 & ~kPassthruDrop2 & (glow.empty() ? ~kGlowMap2 : ~0u)) | 0x1u : pass ? kPassFlags2 : kObjFlags2;
 			const std::string shader = passthru ? std::format("|pt {:x} {:x} {} {} {}", flags1, flags2, lower(glow), m.material.softLighting, m.material.rimPower) : std::string{};
