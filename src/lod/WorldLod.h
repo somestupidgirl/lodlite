@@ -17,6 +17,7 @@
 #include "TreeImpostors.h"
 #include "vfs/TrackingAssetSource.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -40,6 +41,11 @@ struct WorldLodConfig {
 	ObjectAtlasConfig atlas;
 	LargeRefMode largeRefs = LargeRefMode::Ring;  // what -LargeRef shapes hold (MidRing)
 	bool lodPickFit = true;  // LodModelIndex::build(pickByFit): in the shared key, so a switch re-checks every chunk
+	// Ultra tree LOD (DynDOLOD's Level0 rule): levels whose trees draw their 3D tree LOD model
+	// (LodModelIndex::findTree3d) in place of a billboard. Empty: billboards at every level.
+	std::vector<int> ultraTreeLevels;
+	bool ultraTreesAt(int level) const { return std::ranges::contains(ultraTreeLevels, level); }
+	TreeBrightness treeBrightness;  // crown / trunk parts of tree LOD models (ObjectChunk.h)
 };
 
 struct WorldLodInputs {
