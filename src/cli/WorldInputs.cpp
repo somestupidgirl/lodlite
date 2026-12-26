@@ -2,6 +2,7 @@
 
 #include "LodOutput.h"
 
+#include <algorithm>
 #include <print>
 
 namespace lodlite::cli {
@@ -10,6 +11,20 @@ WorldInputs::WorldInputs(const Args& a, bool toWrite)
 	: mo2(toWrite ? openToWrite(a) : openInputs(a)), files(mo2.plugins(&problems)), lo(lod::loadInputOrder(files, &problems)), model(world::build(lo, &stats))
 {
 	world = model.findWorld(a.world, &worldId);
+	if (const auto name = addTerrainOnlyPlugin(lo, mo2, &problems); !name.empty())
+		std::println("terrain only (not active in game): {}", name);
+}
+
+std::string addTerrainOnlyPlugin(esp::LoadOrder& lo, const vfs::Mo2Instance& mo2, std::vector<std::string>* problems)
+{
+	const auto plugin = mo2.terrainOnlyPlugin();
+	if (!plugin)
+		return {};
+	size_t position = 0;  // after the last official master loaded
+	for (auto name : vfs::Mo2Instance::implicitPlugins())
+		if (const int i = lo.find(name); i >= 0)
+			position = std::max(position, static_cast<size_t>(i) + 1);
+	return lo.addTerrainOnly(plugin->first, plugin->second, position, problems) ? plugin->first : std::string{};
 }
 
 bool hasWorld(const WorldInputs& in, const Args& a)

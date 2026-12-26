@@ -24,6 +24,8 @@
 #include "TerrainLod.h"
 #include "world/Terrain.h"
 #include "world/TerrainLayers.h"
+#include "WorldInputs.h"
+#include "util/Hash.h"
 
 #include <chrono>
 #include <map>
@@ -151,6 +153,11 @@ namespace {
 				std::println("PGLite TruePBR: on ({} configs in PBRNifPatcher)", pbr->configFiles());
 			std::println("inputs: {} plugins, {} loose files in {} folders, {} archives ({:.1f} s: plugins {:.1f}, file index {:.1f}, TexGen rules {:.1f})", names.size(),
 				assets.looseCount(), mo2.searchOrder().size(), assets.archiveCount(), secondsSince(t0), tPlugins, tIndex - tPlugins, secondsSince(t0) - tIndex);
+			// An inactive terrain LOD generation plugin (SSE-Terrain-Tamriel) feeds terrain alone (addTerrainOnlyPlugin).
+			if (const auto t = mo2.terrainOnlyPlugin()) {
+				sharedKey = Fnv{}.add(sharedKey).str(vfs::normalizePath(t->first)).add(assets.stamp(t->first)).h;
+				std::println("terrain only (not active in game): {}", t->first);
+			}
 		}
 
 		// --world all: every world with a LODSettings file and its own LOD (lod/WorldSelection);
@@ -404,6 +411,7 @@ namespace {
 					std::println("BOS swaps: {} _SWAP.ini files ({} ref swaps, {} form swaps, {} transforms; {} randomized rules skipped{})",
 						parts_->bos.files, parts_->bos.refSwaps, parts_->bos.formSwaps, parts_->bos.transforms, parts_->bos.skippedRandom, crossNote);
 				}
+				addTerrainOnlyPlugin(parts_->lo, mo2, &problems);  // after the world model: only terrain reads it
 			}
 			return *parts_;
 		}
