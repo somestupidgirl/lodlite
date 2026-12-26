@@ -5,8 +5,11 @@
 #include "TexGenDerivedRules.h"
 #include "TexGenRules.h"
 #include "TreeImpostors.h"
+#include "util/Text.h"
 #include "vfs/Mo2Assets.h"
 
+#include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <climits>
 #include <print>
@@ -37,6 +40,28 @@ namespace {
 		if (ec != std::errc{} || end != v.data() + v.size() || !(r >= 0.0f && r <= 4.0f))
 			throw std::runtime_error(std::format("{}: a number from 0 to 4: {}", k, v));
 		return r;
+	}
+
+	std::vector<std::string> parseExcludeWorlds(std::string_view v)
+	{
+		std::vector<std::string> out;
+		size_t p = 0;
+		while (p < v.size()) {
+			size_t q = v.find_first_of(",;", p);
+			if (q == std::string_view::npos)
+				q = v.size();
+			std::string_view tok = v.substr(p, q - p);
+			while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front())))
+				tok.remove_prefix(1);
+			while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back())))
+				tok.remove_suffix(1);
+			if (!tok.empty())
+				out.push_back(lower(tok));
+			p = q < v.size() ? q + 1 : v.size();
+		}
+		std::ranges::sort(out);
+		out.erase(std::ranges::unique(out).begin(), out.end());
+		return out;
 	}
 
 }
@@ -123,7 +148,10 @@ Args parse(int argc, char** argv)
 		else if (k == "--out") a.out = u8path(v);
 		else if (k == "--png") a.png = u8path(v);
 		else if (k == "--threads") a.threads = static_cast<unsigned>(toInt(k, v, 0));
+		else if (k == "--map-lod32") a.mapLod32 = v != "0";
+		else if (k == "--exclude-worlds") a.excludeWorlds = parseExcludeWorlds(v);
 		else if (k == "--levels") {
+			a.hasLevels = true;
 			a.levels.clear();
 			for (size_t p = 0; p < v.size();) {
 				const size_t q = v.find(',', p);

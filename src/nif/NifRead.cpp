@@ -290,6 +290,8 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 	const uint32_t rootId = hdr.GetBlockID(root);
 
 	for (auto& s : shapes) {
+		if (s.diffuse.empty())
+			continue;  // invariant: never emit a BSShaderTextureSet with an empty diffuse slot
 		checkShapeSize("LOD shape '" + s.name + "'", s.positions.size(), s.triangles.size());
 		std::vector<Vector3> verts, norms;
 		std::vector<Vector2> uvs;
@@ -390,6 +392,8 @@ std::vector<uint8_t> writeStaticModel(const std::vector<LodShape>& shapes, const
 	root->flags = 0xE;
 
 	for (auto& s : shapes) {
+		if (s.diffuse.empty())
+			continue;  // invariant: never emit a BSShaderTextureSet with an empty diffuse slot
 		checkShapeSize("static shape '" + s.name + "'", s.positions.size(), s.triangles.size());
 		std::vector<Vector3> verts, norms;
 		std::vector<Vector2> uvs;

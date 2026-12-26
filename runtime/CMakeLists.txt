@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(lodlite VERSION 0.7.2 LANGUAGES CXX)
+project(lodlite VERSION 0.7.7 LANGUAGES CXX)
 
 # lodlite in game: engine fixes LOD depends on, stand-ins, mid ring, dynamic LOD, and occlusion (SE 1.5.97 + AE/GOG 1.6.x + AE 1.7.x).
 set(CMAKE_CXX_STANDARD 23)
@@ -32,7 +32,7 @@ if(MSVC)
 endif()
 add_subdirectory(${COMMONLIB_SSE_PATH} commonlib EXCLUDE_FROM_ALL)
 
-add_library(lodlite SHARED src/main.cpp src/engine/LargeRefLod.cpp src/engine/TerrainLod.cpp src/engine/Frame.cpp src/engine/HavokThread.cpp src/lod/CloneLoader.cpp src/lod/StandIns.cpp src/lod/MidRing.cpp src/lod/DynamicLod.cpp src/lod/DirectionalMaterial.cpp src/lod/Occlusion.cpp src/lod/Season.cpp)
+add_library(lodlite SHARED src/main.cpp src/engine/LargeRefLod.cpp src/engine/TerrainLod.cpp src/engine/Frame.cpp src/engine/HavokThread.cpp src/lod/CloneLoader.cpp src/lod/StandIns.cpp src/lod/MidRing.cpp src/lod/DynamicLod.cpp src/lod/DirectionalMaterial.cpp src/lod/Occlusion.cpp src/lod/Season.cpp src/util/Profile.cpp)
 target_include_directories(lodlite PRIVATE src)
 target_compile_definitions(lodlite PRIVATE LODLITE_VERSION="${PROJECT_VERSION}" LODLITE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} LODLITE_VERSION_MINOR=${PROJECT_VERSION_MINOR} LODLITE_VERSION_PATCH=${PROJECT_VERSION_PATCH} NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(lodlite PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8 /wd4100 /wd4324)

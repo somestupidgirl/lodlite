@@ -270,9 +270,14 @@ namespace {
 							b.lod[l] = zstr(f.subspan(l * 260, 260));
 					else if (t == sig("MODS"))
 						b.alternates = readAlternates(f, global);
-					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8)  // max angle (f32), MATO
+					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8) {  // max angle (f32), MATO
 						if (const uint32_t mato = rd<uint32_t>(f, 4))
 							b.material = global(mato);
+					} else if (t == sig("OBND") && f.size() >= 12) {
+						for (size_t k = 0; k < 6; ++k)
+							b.bounds[k] = rd<int16_t>(f, k * 2);
+						b.hasBounds = b.bounds[3] > b.bounds[0] || b.bounds[4] > b.bounds[1] || b.bounds[5] > b.bounds[2];
+					}
 				});
 				out.bases.emplace_back(id, std::move(b));
 			} else if (r.type == sig("MATO") && ctx.topLabel == r.type) {
@@ -514,6 +519,10 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 				b.earlierModels = std::move(old.earlierModels);
 				if (!old.model.empty() && !iequalsPath(old.model, b.model))
 					b.earlierModels.insert(b.earlierModels.begin(), std::move(old.model));
+				else if (!b.hasBounds && old.hasBounds) {
+					b.bounds = old.bounds;
+					b.hasBounds = true;
+				}
 				std::erase_if(b.earlierModels, [&](const std::string& s) { return iequalsPath(s, b.model); });
 			}
 			m.bases[id] = std::move(b);

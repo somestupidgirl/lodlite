@@ -52,6 +52,9 @@ struct BaseObject {
 	uint32_t material = 0;
 	// MODL's MODS: texture sets the game puts on some of the model's shapes.
 	std::vector<AlternateTexture> alternates;
+	// OBND: object bounds (minX, minY, minZ, maxX, maxY, maxZ) in model units.
+	std::array<int16_t, 6> bounds{};
+	bool hasBounds = false;
 
 	bool hasLodModel() const
 	{

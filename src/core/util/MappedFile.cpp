@@ -1,4 +1,5 @@
 #include "util/MappedFile.h"
+#include "util/Files.h"
 #include <Windows.h>
 #include <utility>
 
@@ -6,7 +7,8 @@ namespace lodlite {
 
 MappedFile::MappedFile(const std::filesystem::path& path)
 {
-	HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+	const auto lp = winLongPath(path);
+	HANDLE f = CreateFileW(lp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
 	if (f == INVALID_HANDLE_VALUE)
 		return;
 	file_ = f;

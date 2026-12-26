@@ -167,6 +167,7 @@ private:
 struct PbrLodTextureStats {
 	size_t written = 0, unchanged = 0, failed = 0;
 	std::vector<std::string> failedPaths;
+	std::unordered_set<std::string> ready;  // generated paths (lower textures\lodlite\pbr\...) present on disk
 };
 
 // Writes the LOD copies of these PBR albedo textures below 'out' (pbrLodTexturePath), at most

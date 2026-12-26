@@ -28,9 +28,12 @@ void AddTerrainTick(TerrainTick a_tick);
 // The world a terrain manager draws, or null.
 RE::TESWorldSpace* TerrainWorld(std::byte* a_manager);
 
+// Loaded object LOD block pointer of the level-4 node holding a cell, or null if not loaded.
+const std::byte* LoadedObjectBlock(std::byte* a_manager, std::uint32_t a_cellKey);
+
 // Runs the segment update (ID 31847) of each level-4 node holding one of these cells. Returns, per
-// cell, whether its node was updated: false while the quadtree has no root or the node's object LOD
-// block is not loaded (the update does nothing then).
-std::vector<bool> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells);
+// cell, the loaded object LOD block pointer that was updated (or null while the quadtree has no
+// root or the node's object LOD block is not loaded).
+std::vector<const std::byte*> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells);
 
 }

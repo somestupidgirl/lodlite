@@ -3,6 +3,7 @@
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
 #include "lod/Season.h"
+#include "util/Profile.h"
 
 #include <algorithm>
 #include <atomic>
@@ -53,6 +54,10 @@ namespace lodlite::lod
 			float nightStart = 19.0f;
 			float nightEnd = 6.0f;
 			std::size_t maxActive = 1000;
+			// Skyrim's BSBatchRenderer::CreateGeometryGroup uses an unguarded 512-entry static
+			// array for BSOrderedNode alpha groups. Cap concurrent visible BSOrderedNode instances
+			// from DynamicLod clones so dense waterfall/fire load orders cannot overflow 512.
+			std::uint32_t maxOrderedNodes = 400;
 		};
 
 		std::string trim(std::string_view s)
@@ -107,6 +112,8 @@ namespace lodlite::lod
 						cfg.nightEnd = std::clamp(std::stof(v), 0.0f, 24.0f);
 					else if (k == "imaxactive")
 						cfg.maxActive = static_cast<std::size_t>(std::clamp(std::stoi(v), 32, 4096));
+					else if (k == "imaxorderednodes")
+						cfg.maxOrderedNodes = static_cast<std::uint32_t>(std::clamp(std::stoi(v), 32, 400));
 				} catch (...) {
 				}
 			}
@@ -236,8 +243,8 @@ namespace lodlite::lod
 			DynamicManager() :
 				cfg_(loadConfig())
 			{
-				logger::info("dynamic: {} (distScale={:.2f}, night={:.1f}-{:.1f}, maxActive={})",
-					cfg_.enabled ? "enabled" : "disabled via lodlite.ini", cfg_.distanceScale, cfg_.nightStart, cfg_.nightEnd, cfg_.maxActive);
+				logger::info("dynamic: {} (distScale={:.2f}, night={:.1f}-{:.1f}, maxActive={}, maxOrdered={})",
+					cfg_.enabled ? "enabled" : "disabled via lodlite.ini", cfg_.distanceScale, cfg_.nightStart, cfg_.nightEnd, cfg_.maxActive, cfg_.maxOrderedNodes);
 				if (!cfg_.enabled)
 					return;
 				StartCloneLoader();
@@ -249,12 +256,20 @@ namespace lodlite::lod
 				forceEval_.store(true, std::memory_order_release);
 			}
 
+			void SetMapOpen(bool a_open)
+			{
+				mapOpen_ = a_open;
+				if (root_)
+					root_->SetAppCulled(a_open);
+			}
+
 		private:
 			struct ActiveEntry
 			{
 				RE::NiPointer<RE::NiNode> node;  // null while loading on CloneLoader
 				bool loading = false;
 				bool animated = false;
+				std::uint32_t orderedNodes = 0;
 			};
 
 			// The world's list by the name Tick picked (currentList_).
@@ -303,10 +318,13 @@ namespace lodlite::lod
 					root_->SetAt(5, animRoot_.get());
 				}
 				if (root_->parent != objRoot) {
+					root_->SetAppCulled(mapOpen_);
 					objRoot->AttachChild(root_.get(), false);
 					RE::NiUpdateData update{};
 					root_->Update(update);
 					logger::info("dynamic: root attached under the object root");
+				} else if (root_->GetAppCulled() != mapOpen_) {
+					root_->SetAppCulled(mapOpen_);
 				}
 				return true;
 			}
@@ -346,22 +364,43 @@ namespace lodlite::lod
 				RE::NiNode* parentRoot = anim ? animRoot_.get() : staticRoot_.get();
 
 				a_res.node->local = parentRoot->world.Invert() * e.at;
-				const bool want = ShouldDrawNow(e, lastNight_);
+				bool want = ShouldDrawNow(e, lastNight_);
+				if (want && a_res.orderedNodes > 0) {
+					const std::uint32_t used = CurrentVisibleOrderedNodes();
+					if (used + a_res.orderedNodes > cfg_.maxOrderedNodes)
+						want = false;  // next 200ms eval decides priority cleanly without spiking past cap
+				}
 				a_res.node->SetAppCulled(!want);
 				if (anim) {
+					prof::Scope animScope(prof::Bucket::kAnimStart);
 					const bool isWaterfall = lowerAscii(e.model).find("waterfall") != std::string::npos;
 					sequencesActivated_ += StartCloneAnimations(a_res.node.get(), isWaterfall);
+					if (prof::Enabled())
+						prof::NoteSlowest("dynAnimStart", a_model, animScope.ElapsedMs());
 				}
-				parentRoot->AttachChild(a_res.node.get(), true);
-				RE::NiUpdateData update{};
-				if (anim) {
-					update.time = animTime_;
-					update.flags.set(RE::NiUpdateData::Flag::kDirty);
+				{
+					prof::Scope attScope(prof::Bucket::kAttach);
+					parentRoot->AttachChild(a_res.node.get(), true);
+					RE::NiUpdateData update{};
+					if (anim) {
+						update.time = animTime_;
+						update.flags.set(RE::NiUpdateData::Flag::kDirty);
+					}
+					a_res.node->UpdateDownwardPass(update, 0);
+					if (prof::Enabled())
+						prof::NoteSlowest("dynAttach", a_model, attScope.ElapsedMs());
 				}
-				a_res.node->UpdateDownwardPass(update, 0);
-				RegisterWaterShapes(*a_res.node, e.base, currentWorld_);
+				{
+					prof::Scope waterScope(prof::Bucket::kWaterReg, 0);
+					if (RegisterWaterShapes(*a_res.node, e.base, currentWorld_) > 0) {
+						waterScope.SetCount(1);
+						if (prof::Enabled())
+							prof::NoteSlowest("dynWater", a_model, waterScope.ElapsedMs());
+					}
+				}
 				it->second.node = std::move(a_res.node);
 				it->second.animated = anim;
+				it->second.orderedNodes = a_res.orderedNodes;
 				++loadedTotal_;
 			}
 
@@ -400,20 +439,48 @@ namespace lodlite::lod
 				const float dt = timer ? timer->delta : 0.0f;
 				if (dt <= 0.0f || dt >= 0.25f)
 					return;
+				prof::Scope animScope(prof::Bucket::kDynAnim, 0);
 				animTime_ += dt;
 				RE::NiUpdateData upd{};
 				upd.time = animTime_;
 				upd.flags.set(RE::NiUpdateData::Flag::kDirty);
+				std::uint32_t updated = 0;
 				for (auto& [id, act] : active_) {
-					if (act.animated && act.node && !act.node->GetAppCulled())
+					if (act.animated && act.node && !act.node->GetAppCulled()) {
 						act.node->UpdateDownwardPass(upd, 0);
+						++updated;
+					}
 				}
+				animScope.SetCount(updated);
+			}
+
+			std::uint32_t CurrentVisibleOrderedNodes() const
+			{
+				std::uint32_t total = 0;
+				for (const auto& [id, act] : active_) {
+					if (act.orderedNodes > 0 && act.node && !act.node->GetAppCulled())
+						total += act.orderedNodes;
+				}
+				return total;
 			}
 
 			void Tick()
 			{
 				if (!cfg_.enabled || CloneLoaderFailed())
 					return;
+
+				// Belt-and-suspenders sync with MapMenu state (MenuOpenCloseEvent hides root_
+				// synchronously before frame 0 renders; this guarantees root_ never stays stuck).
+				if (auto* ui = RE::UI::GetSingleton()) {
+					const bool open = ui->IsMenuOpen(RE::MapMenu::MENU_NAME);
+					if (open != mapOpen_)
+						SetMapOpen(open);
+				}
+				if (mapOpen_) {
+					if (root_ && !root_->GetAppCulled())
+						root_->SetAppCulled(true);
+					return;
+				}
 
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				RE::TESWorldSpace* world = player ? player->GetWorldspace() : nullptr;
@@ -437,6 +504,7 @@ namespace lodlite::lod
 				if (!forced && (now - lastEval_) < kEvalEvery)
 					return;
 				lastEval_ = now;
+				prof::Scope evalScope(prof::Bucket::kDynEval);
 
 				if (!EnsureRoots())
 					return;
@@ -521,6 +589,15 @@ namespace lodlite::lod
 					keep.insert(c.id);
 
 				// 2. Evict active entries that left range, were disabled, or lost priority to closer/higher-tier entries.
+				std::uint32_t wantedOrderedTotal = 0;
+				std::size_t orderedCapped = 0;
+				struct OrderedCand
+				{
+					ActiveEntry* act;
+					std::uint8_t tier;
+					float sortDist2;
+				};
+				std::vector<OrderedCand> orderedWanted;
 				for (auto it = active_.begin(); it != active_.end();) {
 					if (!keep.contains(it->first)) {
 						if (it->second.node)
@@ -528,9 +605,34 @@ namespace lodlite::lod
 						it = active_.erase(it);
 						continue;
 					}
-					if (it->second.node)
-						it->second.node->SetAppCulled(!ShouldDrawNow(wd.all[it->first], lastNight_));
+					if (it->second.node) {
+						const Entry& e = wd.all[it->first];
+						const bool wasVisible = !it->second.node->GetAppCulled();
+						const bool want = ShouldDrawNow(e, lastNight_);
+						if (want && it->second.orderedNodes > 0) {
+							wantedOrderedTotal += it->second.orderedNodes;
+							const float dx = e.at.translate.x - pos.x;
+							const float dy = e.at.translate.y - pos.y;
+							const float d2 = dx * dx + dy * dy;
+							orderedWanted.push_back({ &it->second, PriorityTier(e), wasVisible ? d2 * 0.85f : d2 });
+						}
+						it->second.node->SetAppCulled(!want);
+					}
 					++it;
+				}
+				if (wantedOrderedTotal > cfg_.maxOrderedNodes) {
+					std::ranges::sort(orderedWanted, [](const OrderedCand& a, const OrderedCand& b) {
+						return a.tier != b.tier ? a.tier < b.tier : a.sortDist2 < b.sortDist2;
+					});
+					std::uint32_t used = 0;
+					for (auto& oc : orderedWanted) {
+						if (used + oc.act->orderedNodes <= cfg_.maxOrderedNodes) {
+							used += oc.act->orderedNodes;
+						} else {
+							oc.act->node->SetAppCulled(true);
+							++orderedCapped;
+						}
+					}
 				}
 
 				// 3. Queue newly selected entries nearest/highest-priority first.
@@ -557,15 +659,19 @@ namespace lodlite::lod
 
 				if (loadedTotal_ && (now - lastStats_) >= kStatsEvery) {
 					std::size_t drawn = 0, animDrawn = 0;
+					std::uint32_t orderedDrawn = 0;
 					for (const auto& [id, act] : active_) {
 						if (act.node && !act.node->GetAppCulled()) {
 							++drawn;
+							orderedDrawn += act.orderedNodes;
 							if (act.animated)
 								++animDrawn;
 						}
 					}
-					logger::info("dynamic: {} active ({} visible, {} animated, {} seqs), {} total loaded, night={}",
-						active_.size(), drawn, animDrawn, sequencesActivated_, loadedTotal_, lastNight_ ? "yes" : "no");
+					logger::info("dynamic: {} active ({} visible, {} animated, {} ordered{}, {} seqs), {} total loaded, night={}",
+						active_.size(), drawn, animDrawn, orderedDrawn,
+						orderedCapped ? std::format(", {} capped", orderedCapped) : "",
+						sequencesActivated_, loadedTotal_, lastNight_ ? "yes" : "no");
 					lastStats_ = now;
 				}
 			}
@@ -585,6 +691,7 @@ namespace lodlite::lod
 			std::size_t sequencesActivated_ = 0;
 			float animTime_ = 0.0f;
 			bool lastNight_ = false;
+			bool mapOpen_ = false;
 		};
 
 		DynamicManager* s_manager = nullptr;
@@ -600,5 +707,11 @@ namespace lodlite::lod
 	{
 		if (s_manager)
 			s_manager->ForceReevaluate();
+	}
+
+	void SetDynamicLodMapOpen(bool a_open)
+	{
+		if (s_manager)
+			s_manager->SetMapOpen(a_open);
 	}
 }

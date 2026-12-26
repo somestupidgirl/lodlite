@@ -128,34 +128,57 @@ namespace {
 	}
 }
 
-std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets)
+std::vector<LodModelChoice> chooseLodModelCandidates(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets)
 {
-	std::optional<LodModelChoice> byName;
+	std::vector<LodModelChoice> out;
+	std::unordered_set<std::string> seen;
+	auto push = [&](std::string path, const char* source) {
+		const std::string key = lower(meshesPath(path));
+		if (seen.insert(key).second)
+			out.push_back(LodModelChoice{std::move(path), source});
+	};
+
+	std::vector<std::string> byName;
+	if (lodModels)
+		byName = lodModels->findAll(base.model, levelIdx, assets);
+	std::vector<std::string> earlierMatches;
 	if (lodModels) {
-		if (auto p = lodModels->find(base.model, levelIdx, assets))
-			byName = LodModelChoice{*p, "file name"};
-		else
-			for (const auto& earlier : base.earlierModels)
-				if (auto e = lodModels->find(earlier, levelIdx, assets); e && lodModels->fitsEarlier(base.model, earlier, *e, assets)) {
-					byName = LodModelChoice{*e, "file name (earlier model)"};
-					break;
-				}
+		for (const auto& earlier : base.earlierModels)
+			for (auto& e : lodModels->findAll(earlier, levelIdx, assets))
+				if (lodModels->fitsEarlier(base.model, earlier, e, assets))
+					earlierMatches.push_back(std::move(e));
 	}
+
 	const std::string& mnam = base.kind == world::BaseKind::Static ? base.lod[levelIdx] : std::string();
+	const bool mnamFits = mnam.empty() || base.earlierModels.empty() || !lodModels ||
+		lodModels->fitsEarlier(base.model, base.earlierModels.front(), mnam, assets);
+	const bool mnamPresent = !mnam.empty() && mnamFits && assets.stamp(meshesPath(mnam)) != 0;
+	const std::string primaryByName = !byName.empty() ? byName.front() : !earlierMatches.empty() ? earlierMatches.front() : std::string();
 	// The record's own assignment is the more specific choice when it names the same model
 	// family as the file-name match: snow variants (_lod_0l / _lod_0h, light and heavy snow)
 	// and a finer level than the numbered files fill in (mountains: level 0 model at LOD4,
 	// where the numbered files start at _lod_1). A family that differs is an assignment for a
 	// model the record no longer uses: the file-name match wins.
-	const bool mnamFits = mnam.empty() || base.earlierModels.empty() || !lodModels ||
-		lodModels->fitsEarlier(base.model, base.earlierModels.front(), mnam, assets);
-	if (!mnam.empty() && mnamFits && (!byName || lodFamily(mnam) == lodFamily(byName->path)) && assets.stamp(meshesPath(mnam)))
-		return LodModelChoice{mnam, "MNAM"};
-	if (byName)
-		return byName;
-	if (!mnam.empty() && mnamFits)
-		return LodModelChoice{mnam, "MNAM"};
-	return std::nullopt;
+	const bool mnamFirst = mnamPresent && (primaryByName.empty() || lodFamily(mnam) == lodFamily(primaryByName));
+	if (mnamFirst)
+		push(mnam, "MNAM");
+	for (auto& p : byName)
+		push(std::move(p), "file name");
+	if (mnamPresent && !mnamFirst)
+		push(mnam, "MNAM");
+	for (auto& e : earlierMatches)
+		push(std::move(e), "file name (earlier model)");
+	if (out.empty() && !mnam.empty() && mnamFits)
+		push(mnam, "MNAM");
+	return out;
+}
+
+std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets)
+{
+	auto cands = chooseLodModelCandidates(base, levelIdx, lodModels, assets);
+	if (cands.empty())
+		return std::nullopt;
+	return std::move(cands.front());
 }
 
 bool objectLodCandidate(world::BaseKind k)
@@ -197,7 +220,7 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 	const auto* parent = model.worlds.contains(worldId) ? &model.worlds.at(worldId) : nullptr;
 	if (!parent)
 		return r;
-	const ParentTwins twins(model, parent, worldRefs(parent, {}));
+	const ParentTwins twins(model, parent, worldRefs(parent, {}), true);
 	for (auto& [id, c] : model.children(worldId)) {
 		ChildWorldLod w{c};
 		// Only merge child worldspaces that share both parent land and parent LOD (walled cities
@@ -595,23 +618,65 @@ float TreeBrightness::of(std::string_view shapeName) const
 	return 1.0f;
 }
 
+MeshCache::TextureHealth MeshCache::textureHealth(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
+{
+	Fnv swapList;
+	for (auto& s : swaps)
+		swapList.str(s.shape).str(s.diffuse).str(s.normal);
+	const std::tuple<std::string, std::string, uint64_t> key{lower(path), lower(fullModel), swaps.empty() ? 0 : swapList.h};
+	{
+		std::lock_guard lock(mutex_);
+		if (auto it = health_.find(key); it != health_.end())
+			return it->second;
+	}
+
+	auto checkList = [&](const std::vector<nif::Mesh>& list) {
+		TextureHealth h;
+		constexpr std::string_view kPbrLodPrefix = "textures\\lodlite\\pbr\\";
+		for (const auto& m : list) {
+			const std::string diffPath = texturesPath(m.material.textures[0]);
+			if (diffPath.empty())
+				continue;
+			bool ok = false;
+			if (diffPath.starts_with(kPbrLodPrefix)) {
+				const std::string src = "textures\\pbr\\" + diffPath.substr(kPbrLodPrefix.size());
+				ok = assets_.stamp(src) != 0 && isLoadableTexture(src);
+			} else if (diffPath.starts_with(kLodliteTextures)) {
+				ok = true;
+			} else {
+				ok = assets_.stamp(diffPath) != 0 && isLoadableTexture(diffPath);
+			}
+			++(ok ? h.valid : h.missing);
+		}
+		return h;
+	};
+
+	TextureHealth result;
+	if (const auto* raw = get(path)) {
+		// Fast path: when no raw shape has a missing/unloadable diffuse and there are no MODS swaps,
+		// dressing cannot turn a valid raw texture into a missing one (except when the full model
+		// itself is missing a texture, which AutoLod cannot fix). Avoids parsing full NIFs on clean models.
+		const TextureHealth rawHealth = checkList(*raw);
+		if (swaps.empty() && rawHealth.missing == 0) {
+			result = rawHealth;
+		} else if (const auto* parts = dressed(path, fullModel, swaps)) {
+			result = checkList(*parts);
+		}
+	}
+	std::lock_guard lock(mutex_);
+	return health_.try_emplace(key, result).first->second;
+}
+
 bool MeshCache::hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
 {
-	const auto* parts = dressed(path, fullModel, swaps);
-	if (!parts)
+	if (!get(path))
 		return true;
-	for (const auto& m : *parts) {
-		const std::string diffPath = texturesPath(m.material.textures[0]);
-		if (diffPath.empty() || diffPath.starts_with(kLodliteTextures))
-			continue;
-		if (!assets_.stamp(diffPath) || !isLoadableTexture(diffPath))
-			return true;
-	}
-	return false;
+	return textureHealth(path, fullModel, swaps).missing > 0;
 }
 
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, bool tree3d, float tree3dMinHeight)
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod, std::span<const TextureSwap> swaps,
+	bool tree3d, float tree3dMinHeight)
 {
 	const int li = lodLevelIndex(level);
 	if (tree3d && lodModels && (base.kind == world::BaseKind::Tree || base.kind == world::BaseKind::Static)) {
@@ -634,24 +699,81 @@ std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float s
 				top = modelTop(path, meshes);
 			return top && *top * scale >= tree3dMinHeight;
 		};
-		if (model && tallEnough(*model) && texturesThere(*model))
+		if (model && tallEnough(*model) && texturesThere(*model) && meshes.textureHealth(*model, base.model, swaps).missing == 0)
 			return LodModelChoice{*model, "3D tree LOD"};
 	}
-	auto choice = chooseLodModel(base, li, lodModels, assets);
-	if (!choice) {
+	int effLi = li;
+	auto candidates = chooseLodModelCandidates(base, li, lodModels, assets);
+	// Level 32 (3D World Map / uLockedObjectMapLOD=32): most vanilla and modded STAT records stop
+	// at MNAM[2] / _lod_2, so fall back to LOD 16 models (matching DynDOLOD Level32).
+	if (candidates.empty() && li == 3) {
+		effLi = 2;
+		candidates = chooseLodModelCandidates(base, 2, lodModels, assets);
+	}
+	if (candidates.empty()) {
 		// Only objects no mod gives any LOD model: a set that stops at a level was cut there on purpose.
 		if (autoLod && autoLod->enabled && autoLodCandidate(base)) {
 			for (int l = 0; l < 4; ++l)
 				if (l != li && chooseLodModel(base, l, lodModels, assets))
 					return std::nullopt;
-			return LodModelChoice{autoLodPath(base.model, li), "generated", true};
+			return LodModelChoice{autoLodPath(base.model, li), "generated", true, false};
 		}
 		return std::nullopt;
 	}
-	if (li > 0 && meshes.size(choice->path) * scale >= kSkylineSize)
-		if (auto finer = chooseLodModel(base, li - 1, lodModels, assets))
-			return finer;
-	return choice;
+
+	auto pickClean = [&](int targetLi, std::optional<LodModelChoice>* bestPartial, MeshCache::TextureHealth* bestPartialHealth) -> std::optional<LodModelChoice> {
+		auto cands = targetLi == effLi ? candidates : chooseLodModelCandidates(base, targetLi, lodModels, assets);
+		for (auto& cand : cands) {
+			if (!meshes.get(cand.path))
+				continue;
+			const auto h = meshes.textureHealth(cand.path, base.model, swaps);
+			if (h.missing == 0)
+				return cand;
+			if (bestPartial && bestPartialHealth) {
+				const bool better = !*bestPartial || (h.valid > 0 && bestPartialHealth->valid == 0) ||
+					((h.valid > 0) == (bestPartialHealth->valid > 0) && h.missing < bestPartialHealth->missing);
+				if (better) {
+					*bestPartial = cand;
+					*bestPartialHealth = h;
+				}
+			}
+		}
+		return std::nullopt;
+	};
+
+	std::optional<LodModelChoice> bestPartial;
+	MeshCache::TextureHealth bestPartialHealth;
+	if (auto clean = pickClean(effLi, &bestPartial, &bestPartialHealth)) {
+		if (li > 0 && li < 3 && meshes.size(clean->path) * scale >= kSkylineSize)
+			if (auto finer = pickClean(li - 1, nullptr, nullptr))
+				return finer;
+		return clean;
+	}
+	if (!bestPartial) {
+		// Every shipped LOD candidate (e.g. an optional FOMOD LOD mesh referenced by STAT MNAM)
+		// is missing or unreadable on disk: fall back to AutoLod (or tree billboard impostor)
+		// when the full model is present and usable, reporting MissingModel only if that fails too.
+		if (base.kind == world::BaseKind::Tree && !base.model.empty())
+			return std::nullopt;
+		if (autoLod && autoLod->enabled && autoLodCandidate(base)) {
+			const std::string autoPath = autoLodPath(base.model, li);
+			if (meshes.get(autoPath))
+				return LodModelChoice{autoPath, "generated (missing LOD model)", true, true};
+		}
+		return candidates.front();
+	}
+
+	// Every shipped _lod candidate at this level names at least one missing/unloadable diffuse
+	// texture (e.g. TexGen-only textures like hppstonewall01mixlod.dds or dwemwayshrinelod.dds).
+	if (base.kind == world::BaseKind::Tree && !base.model.empty())
+		return std::nullopt;  // fall back to lodlite's baked tree billboard impostor
+	if (autoLod && autoLod->enabled && autoLodCandidate(base)) {
+		const std::string autoPath = autoLodPath(base.model, li);
+		const auto autoHealth = meshes.textureHealth(autoPath, base.model, swaps);
+		if (autoHealth.valid > 0 && autoHealth.missing < bestPartialHealth.missing)
+			return LodModelChoice{autoPath, "generated (missing LOD texture)", true, true};
+	}
+	return bestPartial;
 }
 
 std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<ChildWorldLod>& merged)
@@ -667,11 +789,145 @@ std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vecto
 	return out;
 }
 
-ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs) : model_(model)
+namespace {
+	constexpr float kTwinGridCell = 512.0f;
+
+	uint64_t twinGridKey(int gx, int gy)
+	{
+		return (uint64_t{static_cast<uint32_t>(gx)} << 32) | static_cast<uint32_t>(gy);
+	}
+
+	std::pair<int, int> twinGridCell(const std::array<float, 3>& pos)
+	{
+		return {static_cast<int>(std::floor(pos[0] / kTwinGridCell)), static_cast<int>(std::floor(pos[1] / kTwinGridCell))};
+	}
+
+	float twinDist2(const std::array<float, 3>& a, const std::array<float, 3>& b)
+	{
+		const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+		return dx * dx + dy * dy + dz * dz;
+	}
+}
+
+WorldBox worldBounds(const world::BaseObject& base, const world::Placement& placement)
+{
+	WorldBox out;
+	if (!base.hasBounds)
+		return out;
+	const float s = placement.scale > 0.0f ? placement.scale : 1.0f;
+	const float xs[2] = {base.bounds[0] * s, base.bounds[3] * s};
+	const float ys[2] = {base.bounds[1] * s, base.bounds[4] * s};
+	const float zs[2] = {base.bounds[2] * s, base.bounds[5] * s};
+	const Mat3 rot = rotationMatrix(placement.rot, RotationConvention{});
+	out.lo = {FLT_MAX, FLT_MAX, FLT_MAX};
+	out.hi = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+	for (float x : xs)
+		for (float y : ys)
+			for (float z : zs) {
+				const auto r = apply(rot, {x, y, z});
+				for (int k = 0; k < 3; ++k) {
+					const float w = placement.pos[k] + r[k];
+					out.lo[k] = std::min(out.lo[k], w);
+					out.hi[k] = std::max(out.hi[k], w);
+				}
+			}
+	out.valid = true;
+	return out;
+}
+
+float boxCoverage(const WorldBox& a, const WorldBox& b, float margin)
+{
+	if (!a.valid || !b.valid)
+		return 0.0f;
+	double volA = 1.0, volI = 1.0;
+	for (int k = 0; k < 3; ++k) {
+		const double ea = std::max(1.0, static_cast<double>(a.hi[k] - a.lo[k]));
+		const double lo = std::max(static_cast<double>(a.lo[k]), static_cast<double>(b.lo[k]) - margin);
+		const double hi = std::min(static_cast<double>(a.hi[k]), static_cast<double>(b.hi[k]) + margin);
+		volA *= ea;
+		volI *= std::max(0.0, hi - lo);
+	}
+	return static_cast<float>(volI / volA);
+}
+
+std::string twinModelStem(std::string_view path)
+{
+	std::string s(path);
+	if (const size_t slash = s.find_last_of("\\/"); slash != std::string::npos)
+		s = s.substr(slash + 1);
+	if (const size_t dot = s.rfind('.'); dot != std::string::npos)
+		s.resize(dot);
+	return lower(s);
+}
+
+std::string normTwinStem(std::string_view stem)
+{
+	static constexpr std::string_view kSuffixes[] = {"_ext", "ext", "_int", "int", "inner", "outer", "city"};
+	for (const std::string_view suf : kSuffixes)
+		if (stem.size() > suf.size() + 3 && stem.ends_with(suf))
+			return std::string(stem.substr(0, stem.size() - suf.size()));
+	return std::string(stem);
+}
+
+float yawDiffDeg(float aRad, float bRad)
+{
+	constexpr float kRadToDeg = 57.29577951308232f;
+	float d = std::fmod((aRad - bRad) * kRadToDeg, 360.0f);
+	if (d > 180.0f) d -= 360.0f;
+	if (d < -180.0f) d += 360.0f;
+	return std::abs(d);
+}
+
+bool isTwinMarkerModel(std::string_view path)
+{
+	if (path.empty())
+		return true;
+	const std::string p = lower(path);
+	if (p.starts_with("markers\\") || p.starts_with("markers/") || p.find("\\markers\\") != std::string::npos)
+		return true;
+	const std::string st = twinModelStem(p);
+	return st.starts_with("marker") || st.find("collisionmarker") != std::string::npos;
+}
+
+void ParentTwins::addParentRef(const world::Placement* r)
+{
+	if (strict_) {
+		if (r->alwaysPresent())
+			parentByModel_.emplace(modelOf(r), r);
+		return;
+	}
+	auto bit = model_.bases.find(r->base);
+	if (bit == model_.bases.end() || !objectLodCandidate(bit->second.kind) || isTwinMarkerModel(bit->second.model))
+		return;
+	const auto& base = bit->second;
+	Entry e;
+	e.ref = r;
+	e.base = &base;
+	e.stem = twinModelStem(base.model);
+	e.normStem = normTwinStem(e.stem);
+	e.box = worldBounds(base, *r);
+	e.maxExtent = e.box.maxExtent();
+	e.alwaysPresent = r->alwaysPresent();
+	e.hasLod = base.hasLodModel();
+	const auto [gx, gy] = twinGridCell(r->pos);
+	grid_[twinGridKey(gx, gy)].push_back(std::move(e));
+}
+
+ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs, bool strict) :
+	model_(model), strict_(strict)
 {
 	for (auto& r : refs)
-		if (r.world == parent && r.ref->alwaysPresent())
-			parentByModel_.emplace(modelOf(r.ref), r.ref);
+		if (r.world == parent)
+			addParentRef(r.ref);
+}
+
+ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent) :
+	model_(model), strict_(false)
+{
+	if (!parent)
+		return;
+	for (auto& [id, r] : parent->refs)
+		addParentRef(&r);
 }
 
 std::string ParentTwins::modelOf(const world::Placement* p) const
@@ -682,12 +938,65 @@ std::string ParentTwins::modelOf(const world::Placement* p) const
 
 bool ParentTwins::contains(const world::Placement* p) const
 {
-	auto [lo, hi] = parentByModel_.equal_range(modelOf(p));
-	for (auto it = lo; it != hi; ++it) {
-		const float dx = it->second->pos[0] - p->pos[0], dy = it->second->pos[1] - p->pos[1], dz = it->second->pos[2] - p->pos[2];
-		if (dx * dx + dy * dy + dz * dz < 64.0f)
-			return true;
+	if (strict_) {
+		auto [lo, hi] = parentByModel_.equal_range(modelOf(p));
+		for (auto it = lo; it != hi; ++it)
+			if (twinDist2(it->second->pos, p->pos) < 64.0f)
+				return true;
+		return false;
 	}
+	auto bit = model_.bases.find(p->base);
+	if (bit == model_.bases.end() || isTwinMarkerModel(bit->second.model))
+		return false;
+	const auto& base = bit->second;
+	const std::string st = twinModelStem(base.model);
+	const std::string nst = normTwinStem(st);
+	const WorldBox cbox = worldBounds(base, *p);
+	const float cmax = cbox.maxExtent();
+	const auto [gx, gy] = twinGridCell(p->pos);
+	for (int dx = -1; dx <= 1; ++dx)
+		for (int dy = -1; dy <= 1; ++dy) {
+			const auto it = grid_.find(twinGridKey(gx + dx, gy + dy));
+			if (it == grid_.end())
+				continue;
+			for (const auto& e : it->second) {
+				const float d2 = twinDist2(e.ref->pos, p->pos);
+				if (d2 > 256.0f * 256.0f)
+					continue;
+				// 1. Exact same stem within 32 u of ANY parent ref (including disabled/deleted/switchable):
+				// prevents outskirts mods that disable a vanilla Tamriel rock/wall from having the
+				// forgotten backdrop twin resurrected from the city child worldspace.
+				if (d2 <= 32.0f * 32.0f && e.stem == st)
+					return true;
+				if (!e.alwaysPresent)
+					continue;
+				// 2. Same or exterior/interior/city normalized stem, allowing nudges up to min(256, 25% extent)
+				// when yaw matches and (for > 32 u) the 3D OBND boxes genuinely overlap by >= 50%.
+				if (e.stem == st || e.normStem == nst) {
+					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 256.0f);
+					if (d2 <= lim * lim && yawDiffDeg(p->rot[2], e.ref->rot[2]) <= 25.0f) {
+						if (d2 <= 32.0f * 32.0f) {
+							if (!cbox.valid || !e.box.valid || e.maxExtent >= 0.55f * cmax)
+								return true;
+						} else if (cbox.valid && e.box.valid && boxCoverage(cbox, e.box, 0.0f) >= 0.50f) {
+							return true;
+						}
+					}
+				}
+				// 3. Different-stem same-origin twin (<= 16 u): symmetric 3D OBND coverage >= 70%
+				// (e.g. WRWallMainGate01 vs WRWallMainGate01EXT, modded ClosedCities vs Exterior gatehouses,
+				// SolitudeRockArch03Int vs SolitudeRockArch03), or one-way >= 70% inside a composite *lod* parent.
+				if (d2 <= 16.0f * 16.0f && cbox.valid && e.box.valid) {
+					const float covC = boxCoverage(cbox, e.box, 32.0f);
+					if (covC >= 0.70f) {
+						if (boxCoverage(e.box, cbox, 32.0f) >= 0.70f)
+							return true;
+						if (e.hasLod && e.stem.find("lod") != std::string::npos)
+							return true;
+					}
+				}
+			}
+		}
 	return false;
 }
 
@@ -704,6 +1013,8 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	if (b == req.model->bases.end() || !objectLodCandidate(b->second.kind))
 		return std::nullopt;
 	const auto& base = b->second;
+	if (req.level >= 32 && base.kind == world::BaseKind::Tree)
+		return std::nullopt;  // Level 32 (3D world map) is objects-only (matches DynDOLOD Level32)
 	// Large refs of a merged child world (its RNAM) are large only inside that world: from
 	// the parent they are never loaded as full models, so -LargeRef LOD (hidden near the
 	// player in favour of the loaded model) would leave a hole. Only LOD4 carries per-cell
@@ -712,10 +1023,13 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	const bool large = req.level == 4 && world == req.world && (req.largeRefs ? *req.largeRefs : req.world->largeRefs).contains(id);
 	RefOutcome o{id, r, &base, world, K::Built, large};
 	bool generated = false;
-	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, req.ultraTrees, req.tree3dMinHeight)) {
+	bool brokenLodFallback = false;
+	const auto swaps = textureSwaps(*req.model, base);
+	if (auto c = refLodModel(base, r->scale, req.level, req.lodModels, *req.assets, meshes, req.autoLod, swaps, req.ultraTrees, req.tree3dMinHeight)) {
 		o.model = std::move(c->path);
 		o.source = c->source;
 		generated = c->generated;
+		brokenLodFallback = c->brokenLodFallback;
 	}
 	if (r->flags & esp::RecFlag::Deleted) o.kind = K::Deleted;
 	else if (r->startsDisabled) o.kind = K::Disabled;
@@ -725,18 +1039,11 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
 	else if (o.model.empty()) o.kind = K::NoLodModel;
-	else if (generated && (!meshes.get(o.model) || meshes.size(o.model) * r->scale < req.autoLod->minSize[lodLevelIndex(req.level)])) {
+	else if (generated && (!meshes.get(o.model) || (!brokenLodFallback && meshes.size(o.model) * r->scale < req.autoLod->minSize[lodLevelIndex(req.level)]))) {
 		o.kind = K::NoLodModel;  // nothing solid to simplify, over budget, or too small to show at this level
 		o.model.clear();
 	}
 	else if (!meshes.get(o.model)) o.kind = K::MissingModel;
-	else if (base.kind == world::BaseKind::Tree && !generated && !base.model.empty() &&
-		meshes.hasMissingDiffuse(o.model, base.model, textureSwaps(*req.model, base))) {
-		// Shipped hybrid/3D tree _lod mesh expects a TexGen-only billboard texture not present in VFS:
-		// fall back to lodlite's baked tree impostor instead of drawing solid purple cards.
-		o.kind = K::Tree;
-		o.model.clear();
-	}
 	else if (isRockClutter(base) && meshes.size(o.model) * r->scale < kMinClutterSize) o.kind = K::SmallClutter;
 	return o;
 }
@@ -825,7 +1132,10 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 	const std::vector<ChunkRef> collected = req.refs ? std::vector<ChunkRef>{} : collectChunkRefs(req);
 	const std::vector<ChunkRef>& refs = req.refs ? *req.refs : collected;
 
-	const ParentTwins twins(*req.model, req.world, refs);
+	std::optional<ParentTwins> localTwins;
+	if (!req.twins)
+		localTwins.emplace(*req.model, req.world, refs);
+	const ParentTwins& twins = req.twins ? *req.twins : *localTwins;
 
 	// Counts a texture a shape names that no mod or archive has (ChunkStats::missingTextures).
 	auto checkTexture = [&](const std::string& t) {
@@ -901,23 +1211,54 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 			if (req.atlas)
 				if (const auto sh = partAtlasShift(m, tokens); sh && (placed = req.atlas->find(atlasKey(m.material, pass))))
 					shift = *sh;
-			// Guard against unloadable raw DDS formats (e.g. BC6H HDR or corrupt headers) on
-			// non-atlased shapes: Skyrim SE crashes or corrupts when sampling them directly.
-			// Rewrite > 512px tiling textures to their mip-sliced copies when prepared.
+			// Guard against missing/unloadable diffuse textures and failed generated PBR/TexGen
+			// copies on non-atlased shapes so broken paths never produce purple LOD geometry or
+			// CTDs; also clear missing/unloadable normals so they receive flat_n.dds.
 			std::string rawDiffuse = m.material.textures[0];
 			std::string rawNormal = m.material.textures[1];
 			if (!placed) {
-				const std::string diffPath = texturesPath(rawDiffuse);
-				if (!diffPath.empty() && !diffPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(diffPath) &&
-					!meshes.isLoadableTexture(diffPath)) {
-					++st.missingTextures[diffPath + " (unloadable DDS)"];
-					continue;
+				std::string diffPath = texturesPath(rawDiffuse);
+				if (diffPath.empty())
+					continue;  // empty diffuse leaves BSLightingShaderMaterial::diffuseTexture null (CTD in BSUtilityShader depth pass)
+				if (diffPath.starts_with(kLodliteTextures) && req.generatedTextures && !req.generatedTextures->contains(diffPath)) {
+					constexpr std::string_view kPbrPrefix = "textures\\lodlite\\pbr\\";
+					constexpr std::string_view kTexGenPbrPrefix = "textures\\lodlite\\texgen\\pbr\\";
+					constexpr std::string_view kTexGenPrefix = "textures\\lodlite\\texgen\\";
+					std::string fallback;
+					if (diffPath.starts_with(kPbrPrefix))
+						fallback = "textures\\pbr\\" + diffPath.substr(kPbrPrefix.size());
+					else if (diffPath.starts_with(kTexGenPbrPrefix))
+						fallback = "textures\\" + diffPath.substr(kTexGenPbrPrefix.size());
+					else if (diffPath.starts_with(kTexGenPrefix))
+						fallback = "textures\\" + diffPath.substr(kTexGenPrefix.size());
+					if (!fallback.empty() && req.assets && req.assets->stamp(fallback) && meshes.isLoadableTexture(fallback)) {
+						rawDiffuse = fallback;
+						diffPath = fallback;
+						if (texturesPath(rawNormal).starts_with(kTexGenPrefix))
+							rawNormal.clear();
+					} else {
+						++st.missingTextures[diffPath + " (generation failed)"];
+						continue;
+					}
+				}
+				if (!diffPath.starts_with(kLodliteTextures) && req.assets) {
+					if (!req.assets->stamp(diffPath)) {
+						++st.missingTextures[diffPath];
+						continue;  // missing diffuse would draw neon purple in game
+					}
+					if (!meshes.isLoadableTexture(diffPath)) {
+						++st.missingTextures[diffPath + " (unloadable DDS)"];
+						continue;
+					}
 				}
 				if (req.tilingTextures && req.tilingTextures->contains(diffPath))
 					rawDiffuse = tilingLodTexturePath(diffPath);
 				const std::string normPath = texturesPath(rawNormal);
-				if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(normPath) &&
-					!meshes.isLoadableTexture(normPath)) {
+				if (!normPath.empty() && normPath.starts_with("textures\\lodlite\\texgen\\") && req.generatedTextures &&
+					!req.generatedTextures->contains(diffPath)) {
+					rawNormal.clear();
+				} else if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && req.assets &&
+					(!req.assets->stamp(normPath) || !meshes.isLoadableTexture(normPath))) {
 					rawNormal.clear();
 				} else if (req.tilingTextures && req.tilingTextures->contains(normPath)) {
 					rawNormal = tilingLodTexturePath(normPath);
@@ -1012,7 +1353,10 @@ ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas)
 {
 	const std::vector<ChunkRef> collected = req.refs ? std::vector<ChunkRef>{} : collectChunkRefs(req);
 	const std::vector<ChunkRef>& refs = req.refs ? *req.refs : collected;
-	const ParentTwins twins(*req.model, req.world, refs);
+	std::optional<ParentTwins> localTwins;
+	if (!req.twins)
+		localTwins.emplace(*req.model, req.world, refs);
+	const ParentTwins& twins = req.twins ? *req.twins : *localTwins;
 	ChunkPlan plan;
 	auto& keys = plan.atlasKeys;
 	for (auto& cr : refs) {
@@ -1026,6 +1370,8 @@ ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas)
 		const world::Terrain* clip = clipTerrain(req, cr);
 		const Mat3 rot = rotationMatrix(cr.ref->rot, req.rotation);
 		for (auto& m : *parts) {
+			if (texturesPath(m.material.textures[0]).empty())
+				continue;
 			// Every part, as dressing lists the PBR and TexGen textures to write for all of them.
 			for (auto& t : m.material.textures)
 				if (t.size() > kLodliteTextures.size() && iequals(std::string_view(t).substr(0, kLodliteTextures.size()), kLodliteTextures))

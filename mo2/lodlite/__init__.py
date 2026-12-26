@@ -33,13 +33,17 @@ class Progress:
         self.total = 0
         self.done = 0
         self.world = ""
+        self.building = False
 
     def feed(self, line: str):
         if line.startswith("worlds with LOD"):
             head = line.split(":", 2)
             if len(head) > 1 and head[1].strip().isdigit():
                 self.total = int(head[1].strip())
+        elif line.startswith("rebuilding "):
+            self.building = True
         elif line.startswith("--- "):
+            self.building = True
             self.world = line[4:].strip()
             self.done += 1
         elif ": up to date" in line:
@@ -48,8 +52,9 @@ class Progress:
 
     def label(self, last: str) -> str:
         if not self.total or not self.world:
-            return "Reading the load order..."
-        return f"World {min(self.done, self.total)} of {self.total}: {self.world}\n{last[:110]}"
+            return f"Updating distant LOD...\n{last[:110]}" if self.building else "Checking distant LOD..."
+        verb = "Updating world" if self.building else "Checking world"
+        return f"{verb} {min(self.done, self.total)} of {self.total}: {self.world}\n{last[:110]}"
 
 
 class Lodlite(mobase.IPluginTool):
@@ -75,7 +80,7 @@ class Lodlite(mobase.IPluginTool):
         return "Updates lodlite's distant LOD from the load order before the game starts (and from the Tools menu)."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(0, 7, 2, mobase.ReleaseType.ALPHA)
+        return mobase.VersionInfo(0, 7, 7, mobase.ReleaseType.ALPHA)
 
     def displayName(self) -> str:
         return "lodlite: Update LOD"
@@ -110,6 +115,16 @@ class Lodlite(mobase.IPluginTool):
                 "Build seasonal LOD for Seasons of Skyrim (WIN/SPR/SUM/AUT object and terrain LOD from its Data\\Seasons swap files) when po3_SeasonsOfSkyrim.dll is installed",
                 True,
             ),
+            mobase.PluginSetting(
+                "map_lod32",
+                "Generate Object LOD 32 (.32.bto) for 3D world map mods (ACMOS / A Quality World Map / uLockedObjectMapLOD=32). Leave off for Flat World Map Framework (FWMF) / paper maps",
+                False,
+            ),
+            mobase.PluginSetting(
+                "exclude_worlds",
+                "Worldspace editor IDs to skip (separated by , or ;), e.g. DLC2SolstheimWorld, WyrmstoothWorld",
+                "",
+            ),
         ]
 
     def _setting(self, key: str):
@@ -120,7 +135,10 @@ class Lodlite(mobase.IPluginTool):
         if isinstance(val, bool):
             return val
         if isinstance(val, str):
-            return val.strip().lower() not in ("0", "false", "no", "off")
+            s = val.strip().lower()
+            if not s:
+                return default
+            return s not in ("0", "false", "no", "off")
         return default if val is None else bool(val)
 
     def _float_setting(self, key: str, default: float = 1.0) -> float:
@@ -286,7 +304,14 @@ class Lodlite(mobase.IPluginTool):
         try:
             prof = self._org.profile()
             if prof is not None and hasattr(prof, "absoluteIniFilePath"):
-                skyrim_ini = prof.absoluteIniFilePath("Skyrim.ini")
+                ini_name = "Skyrim.ini"
+                if game is not None and hasattr(game, "iniFiles"):
+                    ini_files = list(game.iniFiles() or [])
+                    if ini_files:
+                        ini_name = Path(ini_files[0]).name
+                skyrim_ini = prof.absoluteIniFilePath(ini_name)
+                if not skyrim_ini and ini_name.lower() != "skyrim.ini":
+                    skyrim_ini = prof.absoluteIniFilePath("Skyrim.ini")
                 if skyrim_ini:
                     args += ["--skyrim-ini", skyrim_ini]
         except Exception:
@@ -302,13 +327,18 @@ class Lodlite(mobase.IPluginTool):
             args += ["--terrain-vertex-colors", "0"]
         if not self._bool_setting("seasons", True):
             args += ["--seasons", "0"]
+        if self._bool_setting("map_lod32", False):
+            args += ["--map-lod32", "1"]
+        exclude_worlds = str(self._setting("exclude_worlds") or "").strip()
+        if exclude_worlds:
+            args += ["--exclude-worlds", exclude_worlds]
         if force:
             args += ["--force", "1"]
         return self._build(cli, args, out_dir, Path(self._org.basePath()) / "logs" / "lodlite.log", for_launch)
 
     def _build(self, cli: Path, args: List[str], out_dir: Path, log: Path, for_launch: bool) -> bool:
-        dialog = QProgressDialog("Reading the load order...", "Skip" if for_launch else "Cancel", 0, 0, self._parent())
-        dialog.setWindowTitle("lodlite: updating distant LOD")
+        dialog = QProgressDialog("Checking distant LOD...", "Skip" if for_launch else "Cancel", 0, 0, self._parent())
+        dialog.setWindowTitle("lodlite: checking distant LOD")
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
         dialog.setMinimumDuration(3000 if for_launch else 0)  # avoids flashing on a ~1.5-2.5 s up-to-date launch
         dialog.setMinimumWidth(560)
@@ -330,6 +360,8 @@ class Lodlite(mobase.IPluginTool):
                     lines.append(line)
                     progress.feed(line)
             if lines:
+                if progress.building:
+                    dialog.setWindowTitle("lodlite: updating distant LOD")
                 dialog.setMaximum(progress.total)
                 dialog.setValue(min(progress.done, progress.total))
                 dialog.setLabelText(progress.label(lines[-1]))

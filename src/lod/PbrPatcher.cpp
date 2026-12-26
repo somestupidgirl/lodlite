@@ -173,12 +173,48 @@ std::unique_ptr<PbrPatcher> PbrPatcher::forPGLite(const vfs::AssetSource& assets
 			p->configPaths_.push_back(f);
 	});
 	std::ranges::sort(p->configPaths_);
+
+	// Content-hash settings.json and modrules.json so mtime-only touches do not invalidate LOD.
+	auto contentHash = [&](std::string_view path) -> uint64_t {
+		if (const auto bytes = assets.read(path))
+			return Fnv{}.bytes(bytes->data(), bytes->size()).h;
+		return 0;
+	};
+	// Relative priority rank among PBR config files (invariant to adding/moving unrelated mods).
+	std::vector<std::pair<uint32_t, size_t>> ordered;
+	ordered.reserve(p->configPaths_.size());
+	for (size_t i = 0; i < p->configPaths_.size(); ++i)
+		ordered.emplace_back(assets.priority(p->configPaths_[i]), i);
+	std::ranges::sort(ordered);
+
+	p->configPriorities_.reserve(ordered.size());
+	std::vector<uint32_t> relRank(p->configPaths_.size(), 0);
+	uint32_t rank = 0;
+	for (size_t k = 0; k < ordered.size(); ++k) {
+		if (k > 0 && ordered[k].first != ordered[k - 1].first)
+			++rank;
+		relRank[ordered[k].second] = rank;
+		if (p->configPriorities_.empty() || p->configPriorities_.back() != ordered[k].first)
+			p->configPriorities_.push_back(ordered[k].first);
+	}
+
 	Fnv h;
-	h.add(assets.stamp(kDll)).add(assets.stamp(kSettings)).add(assets.stamp(kModRules));
-	for (auto& f : p->configPaths_)
-		h.str(f).add(assets.stamp(f)).add(assets.priority(f));
+	h.add(uint64_t{2}).add(assets.stamp(kDll)).add(contentHash(kSettings)).add(contentHash(kModRules));
+	for (size_t i = 0; i < p->configPaths_.size(); ++i) {
+		const auto& f = p->configPaths_[i];
+		const auto m = assets.mod(f);
+		h.str(f).add(assets.stamp(f)).str(m ? lowerPath(m->name) : std::string{}).add(relRank[i]);
+	}
 	p->key_ = h.h;
 	return p;
+}
+
+uint32_t PbrPatcher::textureBracket(std::string_view dataPath) const
+{
+	if (configPriorities_.empty())
+		return 0;
+	const uint32_t prio = assets_.priority(dataPath);
+	return static_cast<uint32_t>(std::ranges::lower_bound(configPriorities_, prio) - configPriorities_.begin());
 }
 
 const PbrPatcher::Rules& PbrPatcher::rules() const

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,12 +28,15 @@ struct LodWorldSelection {
 	std::vector<std::string> notes;    // worlds whose own object LOD lodlite's replaces
 };
 // assets: without lodlite's own outputs (LodOutput: openInputs), so a mod's LOD is never hidden by ours.
-LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSource& assets);
+// excludeWorlds: lower-case editor IDs the user chose to skip.
+LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSource& assets,
+	std::span<const std::string> excludeWorlds = {});
 
 // The selection depends on the plugins, the LODSettings files and the object LOD files of other
-// mods. It is kept in lodlite\worlds with the key it was made from, so a start with nothing
-// changed knows its worlds without building the world model.
-uint64_t lodWorldsKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins);
+// mods (plus any user-excluded worldspaces). It is kept in lodlite\worlds with the key it was made
+// from, so a start with nothing changed knows its worlds without building the world model.
+uint64_t lodWorldsKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins,
+	std::optional<uint64_t> pluginsKey = std::nullopt, std::span<const std::string> excludeWorlds = {});
 std::optional<std::vector<std::string>> cachedLodWorlds(const std::filesystem::path& out, uint64_t key);
 std::vector<std::string> previousLodWorlds(const std::filesystem::path& out);  // the last saved list, whatever its key
 void saveLodWorlds(const std::filesystem::path& out, uint64_t key, const std::vector<std::string>& worlds);

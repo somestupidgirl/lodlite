@@ -396,23 +396,27 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 				else if (kind == "forms") {
 					sec = Section::Forms;
 					if (parts.size() >= 2 && !parts[1].empty()) {
+						bool hasPositive = false;
 						for (auto f : splitTrimmed(parts[1], ',')) {
 							if (f.empty())
 								continue;
 							const bool neg = f.front() == '-';
 							if (neg) f.erase(0, 1);
+							else hasPositive = true;
 							bool isWorld = false;
 							const uint32_t fid = res.resolveFilter(f, isWorld);
-							if (!fid) {
-								if (!neg)
-									secTemplate.unresolvableFilter = true;  // e.g. interior cell/region filter: skip safely
+							if (!fid)
 								continue;
-							}
 							if (isWorld)
 								(neg ? secTemplate.excludeWorlds : secTemplate.includeWorlds).push_back(fid);
 							else
 								(neg ? secTemplate.excludeLocs : secTemplate.includeLocs).push_back(fid);
 						}
+						// BOS positive comma-filters are OR: keep the rule whenever at least one
+						// positive filter resolved, and skip safely only if none resolved (e.g.
+						// interior cell / region-only filter).
+						if (hasPositive && secTemplate.includeWorlds.empty() && secTemplate.includeLocs.empty())
+							secTemplate.unresolvableFilter = true;
 					}
 				}
 				continue;

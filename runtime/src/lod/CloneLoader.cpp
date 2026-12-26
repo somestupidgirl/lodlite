@@ -2,7 +2,9 @@
 
 #include "engine/Frame.h"
 #include "engine/HavokThread.h"
+#include "util/Profile.h"
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -36,16 +38,66 @@ namespace lodlite::lod
 		struct CompletedJob
 		{
 			CloneResult result;
+			std::string model;
 			const RE::TESBoundObject* base = nullptr;
 			bool applyTextureSwaps = false;
+			std::vector<RE::NiSourceTexturePtr> prewarmedTextures;  // keeps background-loaded MODS textures pinned until main-thread ApplyTextureSwaps
 			std::function<bool()> isLive;
 			std::function<void(CloneResult)> onReady;
 		};
 
-		// Clones a model from BSModelDB, keeps its BSFadeNode root flagged kIgnoreFade so shapes
-		// reading fade from the root never crash or fade out, and drops Havok collision objects.
-		RE::NiPointer<RE::NiNode> LoadCopy(const std::string& a_model)
+		// Pre-loads every non-empty texture slot of a_base's MODS alternate texture sets into
+		// Skyrim's texture cache on the background Havok loader thread so main-thread
+		// TESModelTextureSwap::Apply (required for CS TruePBR's non-thread-local currentTextureSet)
+		// hits warm memory (~0.01 ms) instead of stalling 15-40 ms on synchronous DDS I/O.
+		void PrewarmTextureSwaps(const RE::TESBoundObject* a_base, std::vector<RE::NiSourceTexturePtr>& a_out)
 		{
+			if (!a_base)
+				return;
+			auto* model = skyrim_cast<RE::TESModel*>(const_cast<RE::TESBoundObject*>(a_base));
+			auto* swap = model ? model->GetAsModelTextureSwap() : nullptr;
+			if (!swap || !swap->alternateTextures || swap->numAlternateTextures == 0)
+				return;
+
+			std::vector<const RE::BGSTextureSet*> seen;
+			seen.reserve(swap->numAlternateTextures);
+			for (std::uint32_t i = 0; i < swap->numAlternateTextures; ++i) {
+				const auto& alt = swap->alternateTextures[i];
+				if (alt.index3D == static_cast<std::uint32_t>(-1) || !alt.textureSet)
+					continue;
+				if (std::ranges::find(seen, alt.textureSet) != seen.end())
+					continue;
+				seen.push_back(alt.textureSet);
+
+				auto* ts = static_cast<RE::BSTextureSet*>(alt.textureSet);
+				for (std::uint32_t slot = 0; slot < RE::BSTextureSet::Textures::kUsedTotal; ++slot) {
+					const auto texSlot = static_cast<RE::BSTextureSet::Texture>(slot);
+					const char* path = ts->GetTexturePath(texSlot);
+					if (!path || !*path)
+						continue;
+					RE::NiSourceTexturePtr tex;
+					ts->SetTexture(texSlot, tex);
+					if (tex)
+						a_out.push_back(std::move(tex));
+				}
+			}
+		}
+
+		bool isOrderedNode(const RE::NiAVObject* a_obj)
+		{
+			for (const auto* r = a_obj->GetRTTI(); r; r = r->GetBaseRTTI()) {
+				if (const char* name = r->GetName(); name && std::strcmp(name, "BSOrderedNode") == 0)
+					return true;
+			}
+			return false;
+		}
+
+		// Clones a model from BSModelDB, keeps its BSFadeNode root flagged kIgnoreFade so shapes
+		// reading fade from the root never crash or fade out, drops Havok collision objects, and
+		// counts BSOrderedNode instances (each consumes one of Skyrim's 512 alpha-group slots).
+		RE::NiPointer<RE::NiNode> LoadCopy(const std::string& a_model, std::uint32_t& a_orderedNodes)
+		{
+			a_orderedNodes = 0;
 			RE::NiPointer<RE::NiNode> loaded;
 			const RE::BSModelDB::DBTraits::ArgsType args{};
 			if (RE::BSModelDB::Demand(a_model.c_str(), loaded, args) != RE::BSResource::ErrorCode::kNone || !loaded)
@@ -59,8 +111,10 @@ namespace lodlite::lod
 				fade->GetFadeAmount() = 1.0f;
 				fade->GetRuntimeData().currentFade = 1.0f;
 			}
-			RE::BSVisit::TraverseScenegraphObjects(root.get(), [](RE::NiAVObject* o) {
+			RE::BSVisit::TraverseScenegraphObjects(root.get(), [&](RE::NiAVObject* o) {
 				o->collisionObject.reset();
+				if (isOrderedNode(o))
+					++a_orderedNodes;
 				return RE::BSVisit::BSVisitControl::kContinue;
 			});
 			return root;
@@ -84,7 +138,10 @@ namespace lodlite::lod
 					return;
 				{
 					std::lock_guard lock(mutex_);
-					jobs_.push_back({ std::move(a_req), std::move(a_onReady) });
+					if (a_req.priority)
+						jobs_.push_front({ std::move(a_req), std::move(a_onReady) });
+					else
+						jobs_.push_back({ std::move(a_req), std::move(a_onReady) });
 				}
 				wake_.notify_one();
 			}
@@ -115,47 +172,90 @@ namespace lodlite::lod
 				// 1. Drain deferred scene-graph detaches strictly on the main thread after render, budgeted.
 				const auto t0 = Clock::now();
 				std::size_t detached = 0;
-				while (detached < kMaxDetachPerFrame) {
-					RE::NiPointer<RE::NiNode> n;
-					{
-						std::lock_guard lock(detachMutex_);
-						if (detaches_.empty())
-							break;
-						n = std::move(detaches_.front());
-						detaches_.pop_front();
-					}
-					if (n) {
-						UnregisterWaterShapes(*n);
-						if (n->parent)
-							n->parent->DetachChild(n.get());
-					}
-					++detached;
-					const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-					if (elapsedMs >= kMaxDeliverMsPerFrame)
-						break;
-				}
-
-				// 2. Deliver completed loads up to the remaining per-frame budget.
-				std::size_t delivered = 0;
-				while (delivered < kMaxDeliverPerFrame) {
-					if (delivered > 0 || detached > 0) {
+				{
+					prof::Scope detachScope(prof::Bucket::kDetach, 0);
+					while (detached < kMaxDetachPerFrame) {
+						RE::NiPointer<RE::NiNode> n;
+						{
+							std::lock_guard lock(detachMutex_);
+							if (detaches_.empty())
+								break;
+							n = std::move(detaches_.front());
+							detaches_.pop_front();
+						}
+						if (n) {
+							const bool profOn = prof::Enabled();
+							std::string nodeName, parentName;
+							Clock::time_point td0{}, td1{}, td2{}, td3{};
+							if (profOn) {
+								nodeName = n->name.c_str() ? n->name.c_str() : "(unnamed)";
+								parentName = (n->parent && n->parent->name.c_str()) ? n->parent->name.c_str() : "(none)";
+								td0 = Clock::now();
+							}
+							{
+								prof::Scope waterScope(prof::Bucket::kWaterUnreg, 0);
+								UnregisterWaterShapes(*n);
+							}
+							if (profOn)
+								td1 = Clock::now();
+							if (n->parent)
+								n->parent->DetachChild(n.get());
+							if (profOn)
+								td2 = Clock::now();
+							n.reset();  // explicit destruction timed separately from DetachChild
+							if (profOn) {
+								td3 = Clock::now();
+								const double totalMs = std::chrono::duration<double, std::milli>(td3 - td0).count();
+								if (totalMs >= 1.0) {
+									const double wMs = std::chrono::duration<double, std::milli>(td1 - td0).count();
+									const double dcMs = std::chrono::duration<double, std::milli>(td2 - td1).count();
+									const double delMs = std::chrono::duration<double, std::milli>(td3 - td2).count();
+									prof::NoteSlowest("detach", nodeName, totalMs);
+									logger::info("prof: slow detach {:.2f}ms (water={:.2f} detachChild={:.2f} destroy={:.2f}) parent=\"{}\" node=\"{}\"",
+										totalMs, wMs, dcMs, delMs, parentName, nodeName);
+								}
+							}
+						}
+						++detached;
 						const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 						if (elapsedMs >= kMaxDeliverMsPerFrame)
 							break;
 					}
-					CompletedJob done;
-					{
-						std::lock_guard lock(mutex_);
-						if (ready_.empty())
-							break;
-						done = std::move(ready_.front());
-						ready_.pop_front();
+					detachScope.SetCount(static_cast<std::uint32_t>(detached));
+				}
+
+				// 2. Deliver completed loads up to the remaining per-frame budget.
+				std::size_t delivered = 0;
+				{
+					prof::Scope deliverScope(prof::Bucket::kDeliver, 0);
+					while (delivered < kMaxDeliverPerFrame) {
+						if (delivered > 0 || detached > 0) {
+							const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+							if (elapsedMs >= kMaxDeliverMsPerFrame)
+								break;
+						}
+						CompletedJob done;
+						{
+							std::lock_guard lock(mutex_);
+							if (ready_.empty())
+								break;
+							done = std::move(ready_.front());
+							ready_.pop_front();
+						}
+						if (done.result.node && done.base && done.applyTextureSwaps && (!done.isLive || done.isLive())) {
+							prof::Scope swapScope(prof::Bucket::kSwap, 0);
+							done.result.swappedShapes = ApplyTextureSwaps(*done.result.node, done.base);
+							if (done.result.swappedShapes > 0) {
+								swapScope.SetCount(1);
+								if (prof::Enabled())
+									prof::NoteSlowest("swap", done.model, swapScope.ElapsedMs());
+							}
+						}
+						if (done.onReady)
+							done.onReady(std::move(done.result));
+						++delivered;
 					}
-					if (done.result.node && done.base && done.applyTextureSwaps && (!done.isLive || done.isLive()))
-						done.result.swappedShapes = ApplyTextureSwaps(*done.result.node, done.base);
-					if (done.onReady)
-						done.onReady(std::move(done.result));
-					++delivered;
+					deliverScope.SetCount(static_cast<std::uint32_t>(delivered));
 				}
 			}
 
@@ -184,7 +284,8 @@ namespace lodlite::lod
 
 					const auto t0 = Clock::now();
 					CloneResult res;
-					res.node = LoadCopy(job.req.model);
+					std::vector<RE::NiSourceTexturePtr> prewarmed;
+					res.node = LoadCopy(job.req.model, res.orderedNodes);
 					if (res.node && job.req.base) {
 						if (job.req.applyDirectionalMaterial) {
 							res.material = ApplyDirectionalMaterial(*res.node, job.req.base);
@@ -194,6 +295,8 @@ namespace lodlite::lod
 									res.material == DirectionalMaterial::kMultipass ? "multipass directional material not applied" : "no shape takes its directional material");
 							}
 						}
+						if (job.req.applyTextureSwaps && (!job.req.isLive || job.req.isLive()))
+							PrewarmTextureSwaps(job.req.base, prewarmed);
 					}
 					res.loadMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 
@@ -201,7 +304,11 @@ namespace lodlite::lod
 						continue;  // target vanished while loading: drop without bothering the main thread
 
 					std::lock_guard lock(mutex_);
-					ready_.push_back({ std::move(res), job.req.base, job.req.applyTextureSwaps, std::move(job.req.isLive), std::move(job.onReady) });
+					CompletedJob done{ std::move(res), std::move(job.req.model), job.req.base, job.req.applyTextureSwaps, std::move(prewarmed), std::move(job.req.isLive), std::move(job.onReady) };
+					if (job.req.priority)
+						ready_.push_front(std::move(done));
+					else
+						ready_.push_back(std::move(done));
 				}
 			}
 

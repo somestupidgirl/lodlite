@@ -565,6 +565,7 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 	std::map<std::string, PbrCopy> now;
 	for (size_t i = 0; i < list.size(); ++i) {
 		const Result& r = results[i];
+		const std::string lodPath = lower(pbrLodTexturePath(list[i]));
 		if (r.outcome == Outcome::Gone || r.outcome == Outcome::Failed) {
 			if (r.outcome == Outcome::Failed) {
 				++st.failed;
@@ -572,10 +573,15 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 			}
 			// Its copy, if any, stays listed: a later run retries it, or removeUnusedPbrLodTextures
 			// deletes it once no chunk points at it.
-			if (auto o = old.find(list[i]); o != old.end())
+			if (auto o = old.find(list[i]); o != old.end()) {
 				now.insert(*o);
+				std::error_code ec;
+				if (fs::exists(pathBelow(out, lodPath), ec))
+					st.ready.insert(lodPath);
+			}
 		} else {
 			now.emplace_hint(now.end(), list[i], r.copy);  // list is sorted
+			st.ready.insert(lodPath);
 			++(r.outcome == Outcome::Written ? st.written : st.unchanged);
 		}
 	}

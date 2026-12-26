@@ -36,8 +36,12 @@ public:
 	~PbrPatcher();
 
 	// Identity of what apply() reads: PGLite and its settings, and every config (path, stamp,
-	// priority). Cheap: lists the files, parses none.
+	// owning mod, relative priority among PBR configs). Cheap: lists the files, parses none.
 	uint64_t key() const { return key_; }
+	// Relative position of a file's winning mod against the sorted PBR config mod priorities:
+	// invariant to inserting/removing/moving unrelated non-PBR mods, changes only when this
+	// file's mod crosses above or below a PBR config mod in MO2 priority.
+	uint32_t textureBracket(std::string_view dataPath) const;
 
 	enum class Result { Unchanged, Patched, Deleted };
 	// One shape of the mesh at meshPath (meshes\...): its texture slots as PGLite leaves them.
@@ -62,6 +66,7 @@ private:
 
 	const vfs::AssetSource& assets_;
 	std::vector<std::string> configPaths_;  // PBRNifPatcher\*.json, sorted
+	std::vector<uint32_t> configPriorities_;  // sorted unique winning priorities of PBR config mods
 	std::vector<std::string> blocklist_, allowlist_;
 	bool looseOrder_ = true;  // PGLite ranks mods in MO2 order, not PGPatcher's own
 	uint64_t key_ = 0;

@@ -2,6 +2,7 @@
 
 #include "engine/CallHook.h"
 #include "engine/TerrainLod.h"
+#include "util/Profile.h"
 
 #include <cstdint>
 #include <cstring>
@@ -153,6 +154,7 @@ namespace lodlite::lod
 		std::uint8_t checkVisibility(std::byte* a_node, RE::TESObjectCELL* a_cell, std::uint8_t a_exact,
 			const REL::Relocation<CheckVisFn>& a_orig)
 		{
+			prof::Scope profScope(prof::Bucket::kOcclusion);
 			// Skyrim's native occlusion bypass gates:
 			//   bEnableOcclusion (SE 508303, AE 379910): cleared while World Map is open, reset to 1 on close.
 			//   bCameraAboveMaxHeight (SE 516109, AE 402260): set while camera is above MHDT + threshold (flying/dragons).

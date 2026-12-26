@@ -24,13 +24,17 @@ public:
 	static LodModelIndex build(const vfs::AssetSource& assets, bool pickByFit);
 
 	// LOD model (Data-relative path) for a full model path as stored in MODL, or nullopt.
-	// Reads the full model only when CRC-specific LOD models exist for its name. The CRC may
-	// match any copy of the full model, not only the winner: mesh patchers (PGLite, PG Patcher)
-	// rewrite the winning file, while LOD models are made for the original. Several files of the
-	// highest folder rank for one slot (same name, CRC and level in different folders or mods, such
-	// as lod\\rocks\\wet\\ and lod\\rocks\\wetrocks\\): with pickByFit the one whose bounding box
-	// overlaps the full model's most (FitPick), else the last in path order. Thread-safe.
+	// Reads the full model only when CRC-specific LOD models exist for its name. An earlier
+	// copy's CRC matches only when its solid geometry (vertex/triangle count and bounds) matches
+	// the winning copy, so shader patchers (PGPatcher) still match while overwritten mesh
+	// replacers (e.g. HPP beneath Nordic Stonewalls) cannot hijack a newer replacer. Several files
+	// of the highest folder rank for one slot: with pickByFit the one whose bounding box overlaps
+	// the full model's most (FitPick), else the last in path order. Thread-safe.
 	std::optional<std::string> find(const std::string& fullModel, int level, const vfs::AssetSource& assets) const;
+	// All distinct LOD model candidates for fullModel at level in priority order (CRC matches
+	// first, followed by the non-CRC fallback), so callers can fall back when a CRC-matched LOD
+	// references missing/TexGen-only textures. Thread-safe.
+	std::vector<std::string> findAll(const std::string& fullModel, int level, const vfs::AssetSource& assets) const;
 
 	// 3D tree LOD model for a full tree model: <name>_<CRC32>passthru_lod.nif whose CRC matches a
 	// copy of the full model, else <name>passthru_lod.nif; the same model at every level. Thread-safe.

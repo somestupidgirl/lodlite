@@ -1,6 +1,8 @@
 #include "engine/Frame.h"
 
 #include "engine/CallHook.h"
+#include "lod/CloneLoader.h"
+#include "util/Profile.h"
 
 #include <mutex>
 #include <vector>
@@ -28,6 +30,8 @@ namespace {
 				t();
 			for (auto& c : s_callbacks)
 				c();
+			if (lodlite::prof::Enabled())
+				lodlite::prof::EndFrame(lodlite::lod::CloneLoaderQueued());
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

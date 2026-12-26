@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace lodlite::render {
@@ -36,6 +37,7 @@ bool texGenBuildable(const TexGenRule& rule, const TexGenRules& rules, const vfs
 struct TexGenTextureStats {
 	size_t written = 0, unchanged = 0, failed = 0;
 	std::vector<std::string> failedPaths;
+	std::unordered_set<std::string> ready;  // generated paths (lower textures\lodlite\texgen\...) present on disk
 };
 
 // Pixels per rule unit of a stitched texture (TexGen's default).

@@ -11,6 +11,13 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+// Hint NVIDIA Optimus and AMD Switchable Graphics to route lodlite_cli to the discrete GPU
+// instead of an integrated GPU (prevents WDDM TDR 0x887A0005 during BC7 atlas compression).
+extern "C" {
+	__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+	__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 using namespace lodlite::cli;
@@ -33,7 +40,7 @@ namespace {
 		{"chunk", chunk, kInstance,
 			"chunk --instance <MO2 dir> [--world EDID] --level 4 --x X --y Y [--compare <bto>] [--out <mod dir>] [--report <txt>] [--trees 0|1] [--ultra-trees 4] [--crown-brightness 1] [--trunk-brightness 1] [--flat-trunk-brightness 1] [--size <tree view px>] [--auto-lod 0|1] [--lod-pick-fit 0|1] [--texgen 0|1] [--texgen-program 0|1] [--texgen-derive 0|1]"},
 		{"world", worldLod, kInstance | kOut,
-			"world --instance <MO2 dir> [--world EDID] --out <mod dir> [--levels 4,8,16] [--threads N] [--trees 0|1] [--clip 0|1] [--auto-lod 0|1] [--lod-pick-fit 0|1] [--texgen 0|1] [--texgen-program 0|1] [--texgen-derive 0|1] [--terrain-tiles 0|1] [--terrain-vertex-colors 0|1] [--seasons 0|1] [--force 1] [--compare <objects dir>] [--report <tsv>]"},
+			"world --instance <MO2 dir> [--world EDID] --out <mod dir> [--exclude-worlds W1,W2] [--levels 4,8,16] [--map-lod32 0|1] [--threads N] [--trees 0|1] [--clip 0|1] [--auto-lod 0|1] [--lod-pick-fit 0|1] [--texgen 0|1] [--texgen-program 0|1] [--texgen-derive 0|1] [--terrain-tiles 0|1] [--terrain-vertex-colors 0|1] [--seasons 0|1] [--force 1] [--compare <objects dir>] [--report <tsv>]"},
 		{"audit", audit, kInstance,
 			"audit --instance <MO2 dir> [--world EDID] [--level 4] [--lod-pick-fit 0|1] [--size <min visible size, default 512>] [--report <tsv>] [--file <full model> --lod <LOD model>]"},
 		{"sizes", sizes, kInstance,

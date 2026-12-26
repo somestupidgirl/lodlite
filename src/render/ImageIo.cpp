@@ -1,6 +1,7 @@
 #include "ImageIo.h"
 #include "GpuImpl.h"
 #include "AlphaCoverage.h"
+#include "util/Files.h"
 
 #include <DirectXTex.h>
 #include <objbase.h>
@@ -9,6 +10,7 @@
 #include <bit>
 #include <cstring>
 #include <mutex>
+#include <print>
 
 namespace lodlite::render {
 
@@ -27,6 +29,62 @@ namespace {
 }
 
 namespace {
+	// Compresses a BC7 mip chain on the GPU; splits large mip levels (> 4M pixels, e.g. 4K/8K
+	// atlases) into <= 4M-pixel horizontal strips (multiple of 4 rows) with Flushes between them
+	// so slower GPUs/iGPUs never hit Windows' 2-second WDDM TDR (0x887A0005). BC7 blocks are 4x4
+	// independent, so strip output is bit-for-bit identical to a full-image dispatch.
+	HRESULT compressBc7Gpu(Gpu& gpu, const DirectX::ScratchImage& mips, DirectX::ScratchImage& out)
+	{
+		using namespace DirectX;
+		constexpr size_t kMaxStripPixels = 2048u * 2048u;
+		const TexMetadata& meta = mips.GetMetadata();
+		ID3D11Device* dev = gpu.impl().device.Get();
+		ID3D11DeviceContext* ctx = gpu.impl().context.Get();
+
+		if (meta.width * meta.height <= kMaxStripPixels)
+			return Compress(dev, mips.GetImages(), mips.GetImageCount(), meta, DXGI_FORMAT_BC7_UNORM, TEX_COMPRESS_DEFAULT, 1.0f, out);
+
+		HRESULT hr = out.Initialize2D(DXGI_FORMAT_BC7_UNORM, meta.width, meta.height, 1, meta.mipLevels);
+		if (FAILED(hr))
+			return hr;
+		for (size_t m = 0; m < meta.mipLevels; ++m) {
+			const DirectX::Image* src = mips.GetImage(m, 0, 0);
+			const DirectX::Image* dst = out.GetImage(m, 0, 0);
+			if (!src || !dst)
+				return E_FAIL;
+			if (src->width * src->height <= kMaxStripPixels || src->height <= 4 || (src->height % 4) != 0) {
+				ScratchImage mipOut;
+				hr = Compress(dev, *src, DXGI_FORMAT_BC7_UNORM, TEX_COMPRESS_DEFAULT, 1.0f, mipOut);
+				if (FAILED(hr))
+					return hr;
+				const DirectX::Image* compressed = mipOut.GetImage(0, 0, 0);
+				if (!compressed || compressed->slicePitch != dst->slicePitch)
+					return E_FAIL;
+				std::memcpy(dst->pixels, compressed->pixels, dst->slicePitch);
+			} else {
+				const size_t stripH = std::max<size_t>(4, (kMaxStripPixels / std::max<size_t>(src->width, 1)) & ~size_t{3});
+				for (size_t y = 0; y < src->height; y += stripH) {
+					const size_t h = std::min(stripH, src->height - y);
+					DirectX::Image sub = *src;
+					sub.height = h;
+					sub.pixels = src->pixels + y * src->rowPitch;
+					sub.slicePitch = sub.rowPitch * h;
+					ScratchImage stripOut;
+					hr = Compress(dev, sub, DXGI_FORMAT_BC7_UNORM, TEX_COMPRESS_DEFAULT, 1.0f, stripOut);
+					if (FAILED(hr))
+						return hr;
+					const DirectX::Image* compressed = stripOut.GetImage(0, 0, 0);
+					const size_t blockRows = (h + 3) / 4;
+					if (!compressed || compressed->rowPitch != dst->rowPitch || compressed->slicePitch < blockRows * dst->rowPitch)
+						return E_FAIL;
+					std::memcpy(dst->pixels + (y / 4) * dst->rowPitch, compressed->pixels, blockRows * dst->rowPitch);
+					ctx->Flush();
+				}
+			}
+		}
+		return S_OK;
+	}
+
 	// The mip chain in the file's format.
 	DirectX::ScratchImage prepareDds(const Image& img, const DdsOptions& options, Gpu* gpu)
 	{
@@ -46,13 +104,30 @@ namespace {
 		ScratchImage out;
 		{
 			const DXGI_FORMAT f = format == DdsFormat::BC1 ? DXGI_FORMAT_BC1_UNORM : format == DdsFormat::BC3 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC7_UNORM;
-			if (format == DdsFormat::BC7 && gpu) {
+			bool done = false;
+			if (format == DdsFormat::BC7 && gpu && !gpu->impl().isSoftware && !gpu->impl().gpuCompressFailed.load(std::memory_order_relaxed)) {
 				std::lock_guard lock(gpu->impl().contextMutex);
-				check(Compress(gpu->impl().device.Get(), mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), f, TEX_COMPRESS_DEFAULT, 1.0f, out),
-					"Compress (GPU)");
-			} else
-				check(Compress(mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), f, TEX_COMPRESS_PARALLEL, TEX_THRESHOLD_DEFAULT, out),
+				if (!gpu->impl().gpuCompressFailed.load(std::memory_order_relaxed)) {
+					const HRESULT hr = compressBc7Gpu(*gpu, mips, out);
+					if (SUCCEEDED(hr)) {
+						done = true;
+					} else {
+						const HRESULT reason = gpu->impl().device->GetDeviceRemovedReason();
+						if (!gpu->impl().gpuCompressFailed.exchange(true)) {
+							std::println("GPU BC7 compression failed (0x{:08X}, device reason 0x{:08X}) on {}; falling back to CPU BC7",
+								static_cast<uint32_t>(hr), static_cast<uint32_t>(reason), gpu->adapterName());
+						}
+						out.Release();
+					}
+				}
+			}
+			if (!done) {
+				const TEX_COMPRESS_FLAGS cpuFlags = format == DdsFormat::BC7
+					? (TEX_COMPRESS_BC7_QUICK | TEX_COMPRESS_PARALLEL)
+					: TEX_COMPRESS_PARALLEL;
+				check(Compress(mips.GetImages(), mips.GetImageCount(), mips.GetMetadata(), f, cpuFlags, TEX_THRESHOLD_DEFAULT, out),
 					"Compress");
+			}
 		}
 		return out;
 	}
@@ -61,8 +136,9 @@ namespace {
 void saveDds(const Image& img, const std::filesystem::path& path, const DdsOptions& options, Gpu* gpu)
 {
 	const DirectX::ScratchImage s = prepareDds(img, options, gpu);
-	std::filesystem::create_directories(path.parent_path());
-	check(DirectX::SaveToDDSFile(s.GetImages(), s.GetImageCount(), s.GetMetadata(), DirectX::DDS_FLAGS_NONE, path.c_str()), "SaveToDDSFile");
+	const auto lp = winLongPath(path);
+	std::filesystem::create_directories(lp.parent_path());
+	check(DirectX::SaveToDDSFile(s.GetImages(), s.GetImageCount(), s.GetMetadata(), DirectX::DDS_FLAGS_NONE, lp.c_str()), "SaveToDDSFile");
 }
 
 std::vector<uint8_t> encodeDds(const Image& img, const DdsOptions& options, Gpu* gpu)
@@ -93,7 +169,7 @@ std::optional<Image> loadDds(const std::vector<uint8_t>& bytes, uint32_t atLeast
 		if (FAILED(Decompress(*top, DXGI_FORMAT_R8G8B8A8_UNORM, rgba)))
 			return std::nullopt;
 	} else if (meta.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
-		if (FAILED(Convert(*top, DXGI_FORMAT_R8G8B8A8_UNORM, TEX_FILTER_DEFAULT, TEX_THRESHOLD_DEFAULT, rgba)))
+		if (FAILED(Convert(*top, DXGI_FORMAT_R8G8B8A8_UNORM, TEX_FILTER_DEFAULT | TEX_FILTER_FORCE_NON_WIC, TEX_THRESHOLD_DEFAULT, rgba)))
 			return std::nullopt;
 	} else if (FAILED(rgba.InitializeFromImage(*top)))
 		return std::nullopt;
@@ -123,7 +199,10 @@ std::optional<LinearImage> loadDdsLinear(const std::vector<uint8_t>& bytes, uint
 	if (IsCompressed(meta.format)) {
 		if (FAILED(Decompress(*top, kFloat, rgba)))
 			return std::nullopt;
-	} else if (FAILED(Convert(*top, kFloat, TEX_FILTER_DEFAULT, TEX_THRESHOLD_DEFAULT, rgba)))
+	} else if (meta.format != kFloat) {
+		if (FAILED(Convert(*top, kFloat, TEX_FILTER_DEFAULT | TEX_FILTER_FORCE_NON_WIC, TEX_THRESHOLD_DEFAULT, rgba)))
+			return std::nullopt;
+	} else if (FAILED(rgba.InitializeFromImage(*top)))
 		return std::nullopt;
 	const bool encoded = color && !IsSRGB(meta.format);  // sRGB values in a plain format
 	const DirectX::Image* r = rgba.GetImage(0, 0, 0);
@@ -143,8 +222,9 @@ std::optional<LinearImage> loadDdsLinear(const std::vector<uint8_t>& bytes, uint
 void savePng(const Image& img, const std::filesystem::path& path)
 {
 	(void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // WIC; S_FALSE / mode mismatch are fine
-	std::filesystem::create_directories(path.parent_path());
-	check(DirectX::SaveToWICFile(view(img), DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), path.c_str()), "SaveToWICFile");
+	const auto lp = winLongPath(path);
+	std::filesystem::create_directories(lp.parent_path());
+	check(DirectX::SaveToWICFile(view(img), DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), lp.c_str()), "SaveToWICFile");
 }
 
 std::optional<std::array<uint32_t, 2>> ddsSize(const std::vector<uint8_t>& b)
