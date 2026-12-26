@@ -3,11 +3,13 @@
 #include "engine/Frame.h"
 #include "engine/LargeRefLod.h"
 #include "lod/CloneLoader.h"
+#include "lod/Season.h"
 #include "util/Profile.h"
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -42,6 +44,7 @@ namespace lodlite::lod
 		struct WorldList
 		{
 			bool read = false;
+			std::string name;  // the list's: the world's editor ID, or "<world>.<SUFFIX>" (Season)
 			std::unordered_map<std::uint64_t, std::vector<Entry>> cells;
 		};
 
@@ -117,8 +120,8 @@ namespace lodlite::lod
 				}
 				if (CloneLoaderFailed())
 					return false;  // nothing would load: engine large refs
-				const auto& list = ListOf(a_world);
-				if (list.cells.empty())
+				const auto list = ListOf(a_world);
+				if (list->cells.empty())
 					return false;  // no ring for this world: engine large refs
 				// Cells of another world that never left (no clear-all ran): queue their copies for FramePoint detach.
 				std::erase_if(cells_, [&](auto& c) {
@@ -134,8 +137,9 @@ namespace lodlite::lod
 				cell.y = a_y;
 				cell.generation = ++generation_;
 				cell.started = Clock::now();
-				const auto it = list.cells.find(key);
-				if (it == list.cells.end())
+				cell.list = list;  // entries point into it: kept while the cell is in, whatever the season does to lists_
+				const auto it = list->cells.find(key);
+				if (it == list->cells.end())
 					return true;  // nothing listed: nothing to hide either
 				cell.entries = &it->second;
 				cell.nodes.resize(it->second.size());
@@ -190,6 +194,7 @@ namespace lodlite::lod
 				RE::TESWorldSpace* world = nullptr;
 				std::int32_t x = 0, y = 0;
 				std::uint32_t generation = 0;
+				std::shared_ptr<const WorldList> list;  // the list entries point into (a change of season replaces lists_' one)
 				const std::vector<Entry>* entries = nullptr;
 				std::vector<RE::NiPointer<RE::NiNode>> nodes;
 				std::size_t pending = 0, failed = 0;
@@ -236,12 +241,19 @@ namespace lodlite::lod
 				return it != cells_.end() && it->second.generation == a_gen;
 			}
 
-			const WorldList& ListOf(RE::TESWorldSpace* a_world)
+			// The world's list in the current season (Seasons of Skyrim: SeasonalListName), read again
+			// when the season changes. Cells already in the grid keep their copies until they leave it.
+			// A new list replaces the old one here only: cells already in hold the old one (Cell::list),
+			// so their entries stay valid until they leave.
+			std::shared_ptr<const WorldList> ListOf(RE::TESWorldSpace* a_world)
 			{
+				const char* id = a_world->GetFormEditorID();
+				const std::string name = SeasonalListName(id && *id ? std::string(id) : std::format("{:08X}", a_world->GetFormID()), "ring");
 				auto& list = lists_[a_world];
-				if (!list.read) {
-					const char* id = a_world->GetFormEditorID();
-					list = readList(id && *id ? id : std::format("{:08X}", a_world->GetFormID()));
+				if (!list || list->name != name) {
+					auto fresh = std::make_shared<WorldList>(readList(name));
+					fresh->name = name;
+					list = std::move(fresh);
 				}
 				return list;
 			}
@@ -408,7 +420,7 @@ namespace lodlite::lod
 			}
 
 			std::mutex stateMutex_;
-			std::unordered_map<RE::TESWorldSpace*, WorldList> lists_;
+			std::unordered_map<RE::TESWorldSpace*, std::shared_ptr<const WorldList>> lists_;
 			std::unordered_map<std::uint64_t, Cell> cells_;  // cells of the grid this ring took
 			std::uint32_t generation_ = 0;
 			RE::NiPointer<RE::NiNode> root_, modelsRoot_;  // main thread only

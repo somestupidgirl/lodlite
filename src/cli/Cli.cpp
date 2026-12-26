@@ -117,6 +117,7 @@ Args parse(int argc, char** argv)
 		else if (k == "--texgen-derive") a.texGenDerive = v != "0";
 		else if (k == "--terrain-tiles") a.terrainTiles = v != "0";
 		else if (k == "--terrain-vertex-colors") a.terrainVertexColors = v != "0";
+		else if (k == "--seasons") a.seasons = v != "0";
 		else if (k == "--cache") a.cache = u8path(v);
 		else if (k == "--report") a.report = u8path(v);
 		else if (k == "--out") a.out = u8path(v);

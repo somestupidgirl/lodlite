@@ -18,6 +18,7 @@ public:
 
 	std::optional<std::vector<uint8_t>> read(std::string_view dataPath) const override;
 	std::string origin(std::string_view dataPath) const override;
+	std::string fileName(std::string_view dataPath) const override;  // reads the file's folder
 	void listFiles(std::string_view folder, const std::function<void(const std::string&)>& fn) const override;
 	uint64_t stamp(std::string_view dataPath) const override;
 	uint32_t priority(std::string_view dataPath) const override;

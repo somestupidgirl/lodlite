@@ -57,6 +57,11 @@ struct WorldLodInputs {
 	std::optional<PbrLodTone> pbrTone;        // pre-detected CS PBR tone (avoids tracking SettingsUser.json in world deps)
 	const DynamicModelIndex* dynamicModels = nullptr;  // dynamic / animated / night-glow LOD index (null: disabled)
 	LodSettings settings;                     // chunk grid origin and extent (LODSettings\\<world>.lod; default: cell 0,0, unbounded)
+	// Seasons of Skyrim suffix (WIN, SPR, SUM, AUT; lod/Seasons) with the season's swaps already in
+	// the model: chunks <world>.<level>.<x>.<y>.<season>.bto, the tree list <world>.<season>.lst, and an
+	// object atlas, tree atlas and manifest of their own (seasonalName). The SKSE plugin's lists (stand-ins,
+	// mid ring, dynamic LOD) are the default build's: a seasonal build leaves them alone. Empty: default.
+	std::string season;
 };
 
 struct LevelStats {
@@ -94,13 +99,13 @@ struct WorldLodStats {
 };
 
 // Data-relative locations of the outputs.
-std::string objectChunkPath(std::string_view worldEditorId, int level, int x, int y);
+std::string objectChunkPath(std::string_view worldEditorId, int level, int x, int y, std::string_view season = {});
 std::string treeAtlasPath(std::string_view worldEditorId, uint32_t page = 0);
 std::string manifestPath(std::string_view worldEditorId);
 // meshes\terrain\<world>\trees\<World>.lst: the engine's tree-LOD type list (.btt tree LOD).
 // Tree LOD lives in the object chunks, so buildWorldLod writes an empty list (count 0)
 // to switch the vanilla tree LOD off.
-std::string treeListPath(std::string_view worldEditorId);
+std::string treeListPath(std::string_view worldEditorId, std::string_view season = {});
 
 WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg, const std::function<void(const std::string&)>& log = {});
 
@@ -141,6 +146,11 @@ WorldLodKeyParts worldLodSharedKeyParts(const vfs::AssetSource& assets, const st
 uint64_t worldLodSharedKey(const WorldLodKeyParts& parts);
 uint64_t worldLodSharedKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins, const WorldLodConfig& cfg, const WorldLodChoices& choices);
 uint64_t worldLodInputsKey(uint64_t sharedKey, std::string_view worldEditorId);
+// A seasonal output the build writes for the world (Seasons of Skyrim): checked as the default ones are.
+struct SeasonOutputs {
+	std::string suffix;
+	bool objects = true, terrain = true;
+};
 // Checks shared global output textures once per run (flat normal, PBR albedo copies, stitched
 // TexGen textures, tiling LOD textures); empty when all are present and current.
 std::string sharedOutputsMissingReason(const std::filesystem::path& out, const vfs::AssetSource* assets, const PbrLodTone* pbrTone = nullptr);
@@ -153,14 +163,16 @@ struct WorldRebuildCheck {
 	const std::vector<std::string>* bosChanged = nullptr;
 	const std::vector<std::string>* pluginsChanged = nullptr;
 	const std::string* sharedOutputsReason = nullptr;  // non-null: prechecked via sharedOutputsMissingReason()
+	const std::vector<SeasonOutputs>* seasons = nullptr;  // the world's seasonal outputs, checked as the default ones are
 };
 // Empty when the last complete build had this key, its recorded asset dependencies still match
-// (when assets is given), and its outputs are in place; otherwise a short human-readable reason.
+// (when assets is given), and its outputs are in place, seasons' included; otherwise a short
+// human-readable reason.
 std::string worldLodRebuildReason(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs,
 	const WorldRebuildCheck& check = {});
 // The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
 // and stitched texture copies.
-bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs);
+bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs, const std::vector<SeasonOutputs>& seasons = {});
 void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr);
 void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldEditorId, const std::vector<vfs::AssetDep>& deps, bool mergeExisting = false,
 	const PbrPatcher* pbr = nullptr);
@@ -171,6 +183,10 @@ std::string depsPath(std::string_view worldEditorId);    // lodlite\<world>.deps
 // manifest) from the output folder: for a world that no longer gets its LOD from lodlite.
 // Returns the number of files deleted.
 size_t removeWorldLod(const std::filesystem::path& out, std::string_view worldEditorId);
+
+// Deletes a world's object LOD of one season (chunks, tree list, atlases, manifest) and/or its
+// seasonal terrain LOD: for a season no longer built. Returns the number of files deleted.
+size_t removeSeasonLod(const std::filesystem::path& out, std::string_view worldEditorId, std::string_view season, bool objects = true, bool terrain = true);
 
 // Deletes the generated textures (PBR albedo copies, stitched TexGen textures) no chunk of any
 // world in the output points at any more, as the worlds' manifests list them. Run after the
