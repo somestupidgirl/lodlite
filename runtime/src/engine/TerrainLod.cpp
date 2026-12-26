@@ -1,7 +1,6 @@
 #include "engine/TerrainLod.h"
 
 #include "engine/CallHook.h"
-#include "engine/Runtime.h"
 
 namespace lodlite::engine {
 
@@ -16,13 +15,13 @@ namespace {
 		static std::byte* Children(const std::byte* a_node) { return *reinterpret_cast<std::byte* const*>(a_node + 0x30); }
 		// The segment update's own guard (ID 31847; 1.7.104: 523589): the node's object LOD block (+0x10) is there and its
 		// state (+0xC, bits 28-30) is 3 or 4; otherwise the update does nothing.
-		static bool BlockLoaded(const std::byte* a_node)
+		static const std::byte* LoadedBlock(const std::byte* a_node)
 		{
 			const auto* block = *reinterpret_cast<const std::byte* const*>(a_node + 0x10);
 			if (!block)
-				return false;
+				return nullptr;
 			const auto state = *reinterpret_cast<const std::uint32_t*>(block + 0xC) & 0x70000000;
-			return state == 0x30000000 || state == 0x40000000;
+			return (state == 0x30000000 || state == 0x40000000) ? block : nullptr;
 		}
 		static constexpr std::ptrdiff_t kSize = 80;
 
@@ -47,8 +46,11 @@ namespace {
 
 	std::vector<TerrainTick> s_ticks;  // added at load
 	bool s_installed = false;
+	REL::Relocation<void (*)(std::byte*)> s_updateSegments;
 
-	// The terrain manager's per-frame round-robin node update: a call to ID 31828 at ID 31802+0x2A1.
+	// The terrain manager's per-frame round-robin node update:
+	// SE: BGSTerrainManager::Update (31017) -> RoundRobinUpdate (31041)
+	// AE: BGSTerrainManager::Update (31802) -> RoundRobinUpdate (31828)
 	struct RoundRobinUpdate
 	{
 		static void thunk(std::byte* a_manager, std::byte* a_node, void* a_3, void* a_4, std::uint8_t a_5)
@@ -65,7 +67,7 @@ namespace {
 
 std::uint32_t TickMs()
 {
-	static REL::Relocation<std::uint32_t*> tick{ REL::ID(410201) };
+	static REL::Relocation<std::uint32_t*> tick{ REL::RelocationID(523662, 410201) };
 	return *tick;
 }
 
@@ -76,8 +78,21 @@ std::uint32_t CellKey(std::int32_t a_x, std::int32_t a_y)
 
 bool InstallTerrainTick()
 {
-	if (!s_installed)
-		s_installed = HookCall<RoundRobinUpdate>(REL::ID(31802), 0x2A1, REL::ID(31828), "terrain tick");
+	if (!s_installed) {
+		const auto ver = REL::Module::get().version();
+		// UpdateSegments was renumbered from 31847 to 523589 in Address Library format 5 (1.7.99+).
+		if (ver >= SKSE::RUNTIME_SSE_1_7_99)
+			s_updateSegments = REL::Relocation<void (*)(std::byte*)>{ REL::ID(523589) };
+		else
+			s_updateSegments = REL::Relocation<void (*)(std::byte*)>{ REL::RelocationID(31060, 31847) };
+
+		std::ptrdiff_t hint = 0x2A1;
+		if (REL::Module::IsSE())
+			hint = 0x26D;
+		else if (ver < SKSE::RUNTIME_SSE_1_6_1130)
+			hint = 0x262;
+		s_installed = HookCall<RoundRobinUpdate>(REL::RelocationID(31017, 31802), REL::RelocationID(31041, 31828), 0x480, 0, hint, "terrain tick");
+	}
 	return s_installed;
 }
 
@@ -91,25 +106,35 @@ RE::TESWorldSpace* TerrainWorld(std::byte* a_manager)
 	return *reinterpret_cast<RE::TESWorldSpace**>(a_manager + 0x8);
 }
 
-std::vector<bool> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells)
+const std::byte* LoadedObjectBlock(std::byte* a_manager, std::uint32_t a_cellKey)
 {
-	std::vector<bool> reached(a_cells.size(), false);
 	auto* root = *reinterpret_cast<std::byte**>(a_manager + 0x10);
-	if (!root || a_cells.empty())
+	if (!root)
+		return nullptr;
+	const auto x = static_cast<std::int16_t>(a_cellKey >> 16), y = static_cast<std::int16_t>(a_cellKey & 0xFFFF);
+	auto* node = LodNode::Find(root, x, y);
+	return node ? LodNode::LoadedBlock(node) : nullptr;
+}
+
+std::vector<const std::byte*> RefreshCellSegments(std::byte* a_manager, std::span<const std::uint32_t> a_cells)
+{
+	std::vector<const std::byte*> reached(a_cells.size(), nullptr);
+	auto* root = *reinterpret_cast<std::byte**>(a_manager + 0x10);
+	if (!root || a_cells.empty() || !s_updateSegments.address())
 		return reached;
-	static REL::Relocation<void (*)(std::byte*)> updateSegments{ REL::ID(IsRuntime17() ? 523589 : 31847) };
 	std::vector<std::byte*> nodes;
 	for (std::size_t i = 0; i < a_cells.size(); ++i) {
 		const auto x = static_cast<std::int16_t>(a_cells[i] >> 16), y = static_cast<std::int16_t>(a_cells[i] & 0xFFFF);
 		auto* node = LodNode::Find(root, x, y);
-		if (!node || !LodNode::BlockLoaded(node))
+		const auto* block = node ? LodNode::LoadedBlock(node) : nullptr;
+		if (!block)
 			continue;
-		reached[i] = true;
+		reached[i] = block;
 		if (std::ranges::find(nodes, node) == nodes.end())
 			nodes.push_back(node);
 	}
 	for (auto* node : nodes)
-		updateSegments(node);
+		s_updateSegments(node);
 	return reached;
 }
 

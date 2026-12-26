@@ -85,7 +85,7 @@ public:
 	void record(std::string_view dataPath, bool copies = false) const
 	{
 		std::string n = normalizePath(dataPath);
-		if (n.empty())
+		if (n.empty() || n.find_first_of("\r\n") != std::string::npos)
 			return;
 		if (n.starts_with("lodlite\\") || n.starts_with("textures\\lodlite\\") || n.starts_with("meshes\\lodlite\\"))
 			return;

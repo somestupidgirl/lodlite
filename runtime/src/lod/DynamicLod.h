@@ -12,4 +12,5 @@ namespace lodlite::lod
 {
 	void InstallDynamicLod();
 	void NotifyDynamicLodSaveLoaded();
+	void SetDynamicLodMapOpen(bool a_open);
 }

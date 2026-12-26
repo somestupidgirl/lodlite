@@ -137,6 +137,8 @@ void Plugin::walkGroupBody(size_t begin, size_t end, WalkContext ctx,
 			child.groupType = rd<int32_t>(b, off + 12);
 			if (child.groupType == GroupType::WorldChildren)
 				child.world = rd<uint32_t>(b, off + 8);
+			else if (child.groupType == GroupType::CellChildren)
+				child.cell = rd<uint32_t>(b, off + 8);
 			walkGroupBody(off + kHeaderSize, off + size, child, fn);
 			off += size;
 		} else {

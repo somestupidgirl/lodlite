@@ -20,6 +20,7 @@ namespace {
 	bool solid(const nif::Material& m)
 	{
 		if (m.shader != nif::Material::Shader::Lighting ||
+			m.textures[0].empty() ||
 			(m.flags1 & (kSlsf1Refraction | kSlsf1FireRefraction | kSlsf1Decal | kSlsf1DynamicDecal)))
 			return false;
 		const bool blended = m.hasAlpha && (m.alphaFlags & 1), tested = m.hasAlpha && (m.alphaFlags & 0x200);

@@ -295,6 +295,11 @@ DynamicSelection collectDynamicRefs(const world::WorldModel& model, const world:
 		const bool isChildWorld = cr.world != &world;
 		if (!isChildWorld && r.isFullLod())
 			continue;
+		if (!isChildWorld && r.hasOwnerCell) {
+			const auto posCell = r.cell();
+			if (std::abs(posCell[0] - r.ownerCell[0]) > 2 || std::abs(posCell[1] - r.ownerCell[1]) > 2)
+				continue;
+		}
 		if (isChildWorld && r.alwaysPresent() && twins.contains(&r))
 			continue;
 

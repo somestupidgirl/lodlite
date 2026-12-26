@@ -10,21 +10,21 @@ namespace {
 	RE::hkMemorySystem* memorySystem()
 	{
 		using Fn = RE::hkMemorySystem*();
-		static REL::Relocation<Fn*> fn{ REL::ID(58064) };  // hkMemorySystem::getInstance
+		static REL::Relocation<Fn*> fn{ REL::RelocationID(57558, 58064) };  // hkMemorySystem::getInstance
 		return fn();
 	}
 
 	void* constructThreadMemoryRouter(void* a_storage, const RE::BSFixedString* a_name, std::uint32_t a_stackSize, bool a_deferInit, std::uint32_t a_flags)
 	{
 		using Fn = void*(void*, const RE::BSFixedString*, std::uint32_t, bool, std::uint32_t);
-		static REL::Relocation<Fn*> fn{ REL::ID(79336) };  // bhkThreadMemoryRouter::ctor (1.6.1170 0x140EDAFA0)
+		static REL::Relocation<Fn*> fn{ REL::RelocationID(77459, 79336) };  // bhkThreadMemoryRouter::ctor
 		return fn(a_storage, a_name, a_stackSize, a_deferInit, a_flags);
 	}
 
 	void destroyThreadMemoryRouter(void* a_storage)
 	{
 		using Fn = void(void*);
-		static REL::Relocation<Fn*> fn{ REL::ID(79337) };  // bhkThreadMemoryRouter::dtor (1.6.1170 0x140EDB130)
+		static REL::Relocation<Fn*> fn{ REL::RelocationID(77460, 79337) };  // bhkThreadMemoryRouter::dtor
 		fn(a_storage);
 	}
 }

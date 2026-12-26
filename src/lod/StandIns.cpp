@@ -15,17 +15,6 @@ namespace lodlite::lod {
 namespace fs = std::filesystem;
 
 namespace {
-	std::string modelStem(const std::string& path)
-	{
-		std::string s = path;
-		const size_t slash = s.find_last_of("\\/");
-		if (slash != std::string::npos)
-			s = s.substr(slash + 1);
-		if (const size_t dot = s.rfind('.'); dot != std::string::npos)
-			s.resize(dot);
-		return lower(s);
-	}
-
 	float dist2(const world::Placement& a, const world::Placement& b)
 	{
 		float d = 0;
@@ -60,28 +49,86 @@ namespace {
 	}
 
 	constexpr float kCell = 4096.0f;
+	constexpr float kStandInGridCell = 512.0f;
+
+	uint64_t gridKey(int gx, int gy)
+	{
+		return (uint64_t{static_cast<uint32_t>(gx)} << 32) | static_cast<uint32_t>(gy);
+	}
+
+	std::pair<int, int> gridCell(const std::array<float, 3>& pos)
+	{
+		return {static_cast<int>(std::floor(pos[0] / kStandInGridCell)), static_cast<int>(std::floor(pos[1] / kStandInGridCell))};
+	}
 }
 
 ParentLodStandIns::ParentLodStandIns(const world::WorldModel& model, const world::Worldspace* parent)
 {
-	for (auto& [id, r] : parent->refs)
-		if (r.alwaysPresent())
-			if (auto b = model.bases.find(r.base); b != model.bases.end() && !b->second.model.empty())
-				byStem_.emplace(modelStem(b->second.model), &r);
+	if (!parent)
+		return;
+	for (auto& [id, r] : parent->refs) {
+		if (!r.alwaysPresent())
+			continue;
+		auto b = model.bases.find(r.base);
+		if (b == model.bases.end() || isTwinMarkerModel(b->second.model))
+			continue;
+		Entry e;
+		e.ref = &r;
+		e.stem = twinModelStem(b->second.model);
+		e.normStem = normTwinStem(e.stem);
+		e.box = worldBounds(b->second, r);
+		e.maxExtent = e.box.maxExtent();
+		const auto [gx, gy] = gridCell(r.pos);
+		grid_[gridKey(gx, gy)].push_back(std::move(e));
+	}
 }
 
 bool ParentLodStandIns::contains(const world::Placement& ref, const world::BaseObject& base) const
 {
-	if (base.model.empty())
+	if (isTwinMarkerModel(base.model))
 		return false;
-	const std::string stem = modelStem(base.model);
-	auto [lo, hi] = byStem_.equal_range(stem + "lod");
-	if (std::any_of(lo, hi, [&](auto& e) { return dist2(*e.second, ref) < 64.0f * 64.0f; }))
-		return true;
-	// Also omit child-world refs duplicating a parent full model within 32 units (e.g. city
-	// gates/walls slightly nudged between Tamriel and WhiterunWorld by city overhauls).
-	auto [flo, fhi] = byStem_.equal_range(stem);
-	return std::any_of(flo, fhi, [&](auto& e) { return dist2(*e.second, ref) < 32.0f * 32.0f; });
+	const std::string st = twinModelStem(base.model);
+	const std::string nst = normTwinStem(st);
+	const std::string stLod = st + "lod";
+	const std::string stULod = st + "_lod";
+	const WorldBox cbox = worldBounds(base, ref);
+	const float cmax = cbox.maxExtent();
+	const auto [gx, gy] = gridCell(ref.pos);
+	for (int dx = -1; dx <= 1; ++dx)
+		for (int dy = -1; dy <= 1; ++dy) {
+			const auto it = grid_.find(gridKey(gx + dx, gy + dy));
+			if (it == grid_.end())
+				continue;
+			for (const auto& e : it->second) {
+				const float d2 = dist2(*e.ref, ref);
+				if (d2 > 256.0f * 256.0f)
+					continue;
+				// 1. Vanilla "<stem>LOD" and "<stem>_LOD" parent stand-ins (Whiterun & Solitude buildings).
+				if (e.stem == stLod || e.stem == stULod) {
+					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 64.0f, 128.0f);
+					const float dyaw = yawDiffDeg(ref.rot[2], e.ref->rot[2]);
+					if (d2 <= lim * lim && (dyaw <= 25.0f || std::abs(dyaw - 180.0f) <= 25.0f))
+						return true;
+				}
+				// 2. Same or exterior/interior/city normalized stem (<= 32 u, or nudged <= 256 u with >= 50% 3D OBND overlap).
+				if (e.stem == st || e.normStem == nst) {
+					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 256.0f);
+					if (d2 <= lim * lim && yawDiffDeg(ref.rot[2], e.ref->rot[2]) <= 25.0f) {
+						if (d2 <= 32.0f * 32.0f)
+							return true;
+						if (cbox.valid && e.box.valid && boxCoverage(cbox, e.box, 0.0f) >= 0.50f)
+							return true;
+					}
+				}
+				// 3. Same-origin different-stem twin (<= 16 u): symmetric >= 70% 3D OBND coverage,
+				// or one-way >= 70% inside a parent "*lod*" stand-in block.
+				if (d2 <= 16.0f * 16.0f && cbox.valid && e.box.valid && boxCoverage(cbox, e.box, 32.0f) >= 0.70f) {
+					if (boxCoverage(e.box, cbox, 32.0f) >= 0.70f || e.stem.find("lod") != std::string::npos)
+						return true;
+				}
+			}
+		}
+	return false;
 }
 
 std::vector<nif::LodShape> childWorldGeometry(const std::vector<nif::LodShape>& chunk, const ChunkStats& stats,

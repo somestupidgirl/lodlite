@@ -49,6 +49,9 @@ struct Args {
 	fs::path out, report, png;
 	fs::path cache;           // tree impostor cache (default: next to the exe)
 	std::vector<int> levels{4, 8, 16};  // world
+	bool hasLevels = false;             // --levels explicitly passed on the command line
+	bool mapLod32 = false;              // world: also generate Object LOD 32 (.32.bto) for 3D map mods (off by default for FWMF)
+	std::vector<std::string> excludeWorlds;  // world: lower-case editor IDs to skip (--exclude-worlds)
 	unsigned threads = 0;               // world: 0 = all hardware threads
 	fs::path ours;                      // lodcompare: our objects folder (default: lodlite - Output)
 	int top = 12;                       // lodcompare: composites written for the worst chunks

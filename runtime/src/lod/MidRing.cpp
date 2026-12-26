@@ -3,6 +3,7 @@
 #include "engine/Frame.h"
 #include "engine/LargeRefLod.h"
 #include "lod/CloneLoader.h"
+#include "util/Profile.h"
 
 #include <algorithm>
 #include <chrono>
@@ -106,6 +107,7 @@ namespace lodlite::lod
 
 			bool CellEntering(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y) override
 			{
+				prof::Scope profScope(prof::Bucket::kRingEnter);
 				enterThread_.Check();
 				std::lock_guard state(stateMutex_);
 				const auto key = cellKey(a_x, a_y);
@@ -165,6 +167,7 @@ namespace lodlite::lod
 
 			void CellLeft(RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y) override
 			{
+				prof::Scope profScope(prof::Bucket::kRingLeave);
 				leaveThread_.Check();
 				std::lock_guard state(stateMutex_);
 				const auto it = cells_.find(cellKey(a_x, a_y));
@@ -172,6 +175,13 @@ namespace lodlite::lod
 					return;
 				DeferDetach(it->second);
 				cells_.erase(it);  // its queued jobs are skipped via Live()
+			}
+
+			void SetMapOpen(bool a_open)
+			{
+				mapOpen_ = a_open;
+				if (root_)
+					root_->SetAppCulled(a_open);
 			}
 
 		private:
@@ -260,10 +270,13 @@ namespace lodlite::lod
 					root_->SetAt(3, modelsRoot_.get());
 				}
 				if (root_->parent != objRoot) {
+					root_->SetAppCulled(mapOpen_);
 					objRoot->AttachChild(root_.get(), false);
 					RE::NiUpdateData update{};
 					root_->Update(update);
 					logger::info("ring: root attached under the object root");
+				} else if (root_->GetAppCulled() != mapOpen_) {
+					root_->SetAppCulled(mapOpen_);
 				}
 				return modelsRoot_.get();
 			}
@@ -294,12 +307,24 @@ namespace lodlite::lod
 					return;
 				}
 				const auto& entry = (*cell.entries)[a_index];
-				a_res.node->local = root->world.Invert() * entry.at;
-				a_res.node->SetAppCulled(ShouldCullCopyForRef(entry.ref));
-				root->AttachChild(a_res.node.get(), true);
-				RE::NiUpdateData update{};
-				a_res.node->UpdateDownwardPass(update, 0);
-				RegisterWaterShapes(*a_res.node, entry.base, cell.world);
+				{
+					prof::Scope attScope(prof::Bucket::kAttach);
+					a_res.node->local = root->world.Invert() * entry.at;
+					a_res.node->SetAppCulled(ShouldCullCopyForRef(entry.ref));
+					root->AttachChild(a_res.node.get(), true);
+					RE::NiUpdateData update{};
+					a_res.node->UpdateDownwardPass(update, 0);
+					if (prof::Enabled())
+						prof::NoteSlowest("ringAttach", a_model, attScope.ElapsedMs());
+				}
+				{
+					prof::Scope waterScope(prof::Bucket::kWaterReg, 0);
+					if (RegisterWaterShapes(*a_res.node, entry.base, cell.world) > 0) {
+						waterScope.SetCount(1);
+						if (prof::Enabled())
+							prof::NoteSlowest("ringWater", a_model, waterScope.ElapsedMs());
+					}
+				}
 				cell.nodes[a_index] = std::move(a_res.node);
 				stats_.longestAttachMs = std::max(stats_.longestAttachMs, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
 			}
@@ -308,6 +333,7 @@ namespace lodlite::lod
 			// hide the -LargeRef LOD of cells whose copies are all in, and log per-second loader stats.
 			void Tick()
 			{
+				prof::Scope profScope(prof::Bucket::kRingTick, 0);
 				tickThread_.Check();
 				const auto now = Clock::now();
 				if (stats_.models && now - stats_.since >= kStatsEvery) {
@@ -321,6 +347,12 @@ namespace lodlite::lod
 
 				if (!Root())
 					return;
+
+				if (auto* ui = RE::UI::GetSingleton()) {
+					const bool open = ui->IsMenuOpen(RE::MapMenu::MENU_NAME);
+					if (open != mapOpen_)
+						SetMapOpen(open);
+				}
 
 				const bool doCull = (now - lastCull_) >= kCullEvery;
 				if (doCull)
@@ -381,6 +413,7 @@ namespace lodlite::lod
 			std::uint32_t generation_ = 0;
 			RE::NiPointer<RE::NiNode> root_, modelsRoot_;  // main thread only
 			Clock::time_point lastCull_{};    // main thread only
+			bool mapOpen_ = false;            // main thread only
 			struct Stats
 			{
 				Clock::time_point since;
@@ -391,12 +424,20 @@ namespace lodlite::lod
 			std::unordered_set<std::string> unloadable_;  // under stateMutex_: warned models
 			ThreadLog enterThread_{ "cell entering" }, leaveThread_{ "cell left" }, tickThread_{ "tick" };
 		};
+		Ring* s_ring = nullptr;
 	}
 
 	engine::LargeRefListener* MidRingListener()
 	{
 		// Never destroyed: callbacks stay registered until the process exits.
-		static auto* ring = new Ring();
-		return ring;
+		if (!s_ring)
+			s_ring = new Ring();
+		return s_ring;
+	}
+
+	void SetMidRingMapOpen(bool a_open)
+	{
+		if (s_ring)
+			s_ring->SetMapOpen(a_open);
 	}
 }

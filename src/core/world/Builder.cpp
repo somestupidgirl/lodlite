@@ -252,6 +252,7 @@ namespace {
 			return g;
 		};
 		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("QUST") || kindOf(label).has_value(); };
+		std::unordered_map<uint32_t, std::array<int, 2>> cellGrid;  // file-local CELL formId -> XCLC grid
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
 			if (auto kind = kindOf(r.type); kind && ctx.topLabel == r.type) {
@@ -269,9 +270,14 @@ namespace {
 							b.lod[l] = zstr(f.subspan(l * 260, 260));
 					else if (t == sig("MODS"))
 						b.alternates = readAlternates(f, global);
-					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8)  // max angle (f32), MATO
+					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8) {  // max angle (f32), MATO
 						if (const uint32_t mato = rd<uint32_t>(f, 4))
 							b.material = global(mato);
+					} else if (t == sig("OBND") && f.size() >= 12) {
+						for (size_t k = 0; k < 6; ++k)
+							b.bounds[k] = rd<int16_t>(f, k * 2);
+						b.hasBounds = b.bounds[3] > b.bounds[0] || b.bounds[4] > b.bounds[1] || b.bounds[5] > b.bounds[2];
+					}
 				});
 				out.bases.emplace_back(id, std::move(b));
 			} else if (r.type == sig("MATO") && ctx.topLabel == r.type) {
@@ -371,6 +377,8 @@ namespace {
 							loc = lo.globalize(idx, l);
 					}
 				});
+				if (hasGrid)
+					cellGrid[r.formId] = {cx, cy};
 				if (hasGrid && loc)
 					out.cellLocs.push_back({world, cx, cy, loc});
 			} else if (ctx.world && r.type == sig("REFR")) {
@@ -381,6 +389,12 @@ namespace {
 				Placement p;
 				p.flags = r.flags;
 				p.plugin = pluginIdx;
+				if (ctx.groupType == GroupType::CellTemporary && !(r.flags & RecFlag::Persistent) && ctx.cell) {
+					if (const auto cit = cellGrid.find(ctx.cell); cit != cellGrid.end()) {
+						p.ownerCell = cit->second;
+						p.hasOwnerCell = true;
+					}
+				}
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
 					if (t == sig("NAME") && f.size() >= 4)
 						p.base = global(rd<uint32_t>(f, 0));
@@ -505,6 +519,10 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 				b.earlierModels = std::move(old.earlierModels);
 				if (!old.model.empty() && !iequalsPath(old.model, b.model))
 					b.earlierModels.insert(b.earlierModels.begin(), std::move(old.model));
+				else if (!b.hasBounds && old.hasBounds) {
+					b.bounds = old.bounds;
+					b.hasBounds = true;
+				}
 				std::erase_if(b.earlierModels, [&](const std::string& s) { return iequalsPath(s, b.model); });
 			}
 			m.bases[id] = std::move(b);

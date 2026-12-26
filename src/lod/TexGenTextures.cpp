@@ -250,12 +250,18 @@ TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, co
 	Builder b(rules, assets, tone, baseSize, maxSize);
 	std::map<TexGenTexture, uint64_t> now;
 	for (const auto& t : all) {
+		const std::string lodPath = lower(texGenTexturePath(t));
+		const fs::path color = pathBelow(out, texGenTexturePath(t)), normal = pathBelow(out, texGenNormalPath(t));
+		std::error_code ec;
 		const TexGenRule* rule = rules.find(t.dest);
 		// Rule gone or failed: its files, if any, stay listed; a later run retries it, or
 		// removeUnusedTexGenTextures deletes them once no chunk points at them.
 		auto keepOld = [&] {
-			if (auto o = old.find(t); o != old.end())
+			if (auto o = old.find(t); o != old.end()) {
 				now.insert(*o);
+				if (fs::exists(color, ec) && fs::exists(normal, ec))
+					st.ready.insert(lodPath);
+			}
 		};
 		if (!rule) {
 			keepOld();
@@ -263,11 +269,10 @@ TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, co
 		}
 		Fnv h;
 		b.key(h, *rule, t.pbr);
-		const fs::path color = pathBelow(out, texGenTexturePath(t)), normal = pathBelow(out, texGenNormalPath(t));
-		std::error_code ec;
 		if (manifestCurrent) {
 			if (auto o = old.find(t); o != old.end() && o->second == h.h && fs::exists(color, ec) && fs::exists(normal, ec)) {
 				now[t] = h.h;
+				st.ready.insert(lodPath);
 				++st.unchanged;
 				continue;
 			}
@@ -284,6 +289,7 @@ TexGenTextureStats writeTexGenTextures(const std::set<TexGenTexture>& wanted, co
 		render::saveDds(*c, color, {render::DdsFormat::BC7, rule->alpha ? 0.5f : 0.0f}, gpu);
 		render::saveDds(*n, normal, {render::DdsFormat::BC7}, gpu);
 		now[t] = h.h;
+		st.ready.insert(lodPath);
 		++st.written;
 	}
 	writeTexGenManifest(out, header, now);

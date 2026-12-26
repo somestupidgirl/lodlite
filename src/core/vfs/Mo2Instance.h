@@ -41,9 +41,10 @@ public:
 	// Active plugins in load order, with their winning paths. Missing files are reported.
 	std::vector<std::pair<std::string, std::filesystem::path>> plugins(std::vector<std::string>* problems = nullptr) const;
 
-	// sResourceArchiveList + sResourceArchiveList2 from the profile's Skyrim.ini, in order.
-	std::vector<std::string> iniArchives() const;
-	// A setting of the profile's Skyrim.ini ([section] key=value, trimmed); empty when not set.
+	// sResourceArchiveList + sResourceArchiveList2 from the profile's base INI (Skyrim.ini /
+	// Enderal.ini), its sibling *Custom.ini, and each active plugin's <stem>.ini, in order.
+	std::vector<std::string> iniArchives(const std::vector<std::string>& pluginsInOrder = {}) const;
+	// A setting of the profile's base INI / *Custom.ini ([section] key=value, trimmed); empty when not set.
 	std::string iniSetting(std::string_view section, std::string_view key) const;
 
 	// Enabled mod folders, highest priority first, then overwrite at the front.

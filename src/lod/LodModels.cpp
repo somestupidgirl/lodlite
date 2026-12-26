@@ -6,6 +6,7 @@
 #include "Nif.h"
 
 #include <algorithm>
+#include <cmath>
 #include <regex>
 #include <tuple>
 #include <vector>
@@ -91,6 +92,40 @@ namespace {
 	// file fits poorly (MNAM colour variants of mountains, misnamed full models) the box does not tell
 	// which one looks right.
 	constexpr float kFitMargin = 0.05f, kGoodFit = 0.8f;
+
+	// Solid geometry fingerprint for matching shader-patched copies (PGPatcher) to their source
+	// copy while rejecting overwritten different-geometry replacers (e.g. HPP under Nordic Stonewalls).
+	struct GeomSig {
+		size_t vertices = 0, triangles = 0;
+		ModelBox box;
+		bool valid = false;
+	};
+
+	GeomSig geomSig(const std::vector<uint8_t>& bytes)
+	{
+		auto meshes = nif::readMeshes(bytes);
+		if (!meshes)
+			return {};
+		keepSolidShapes(*meshes);
+		GeomSig s;
+		for (const auto& m : *meshes) {
+			s.vertices += m.positions.size();
+			s.triangles += m.triangles.size();
+		}
+		s.box = boxOf(*meshes);
+		s.valid = s.box.valid() && s.triangles > 0;
+		return s;
+	}
+
+	bool sameGeometry(const GeomSig& a, const GeomSig& b)
+	{
+		if (!a.valid || !b.valid || a.vertices != b.vertices || a.triangles != b.triangles)
+			return false;
+		for (int k = 0; k < 3; ++k)
+			if (std::abs(a.box.lo[k] - b.box.lo[k]) > 1.0f || std::abs(a.box.hi[k] - b.box.hi[k]) > 1.0f)
+				return false;
+		return true;
+	}
 }
 
 // Level L: its own _lod_L; else the plain _lod below the first numbered model; else the
@@ -125,8 +160,8 @@ LodModelIndex LodModelIndex::build(const vfs::AssetSource& assets, bool pickByFi
 	});
 	std::ranges::sort(found, [](const Found& a, const Found& b) { return std::tie(a.rank, a.path) < std::tie(b.rank, b.path); });  // same order every run
 
-	// name[_CRC32]_lod[_N]
-	static const std::regex re(R"(^(.+?)(?:_([0-9a-f]{8}))?_lod(?:_([0-4]))?$)");
+	// name[_CRC32]_lod[_N | N]
+	static const std::regex re(R"(^(.+?)(?:_([0-9a-f]{8}))?_lod(?:_?([0-4]))?$)");
 	LodModelIndex idx;
 	idx.pickByFit_ = pickByFit;
 	for (auto& f : found) {
@@ -155,8 +190,22 @@ const std::vector<uint32_t>& LodModelIndex::copyCrcs(const std::string& meshPath
 		}
 	}
 	std::vector<uint32_t> crcs;
+	std::vector<uint8_t> winBytes;
+	std::optional<GeomSig> winSig;
+	size_t copyIdx = 0;
 	assets.forEachCopy(meshPath, [&](const std::vector<uint8_t>& b) {
-		crcs.push_back(static_cast<uint32_t>(crc32(0, b.data(), static_cast<uInt>(b.size()))));
+		const uint32_t c = static_cast<uint32_t>(crc32(0, b.data(), static_cast<uInt>(b.size())));
+		if (copyIdx++ == 0) {
+			crcs.push_back(c);
+			winBytes = b;
+			return;
+		}
+		if (!winSig) {
+			winSig = geomSig(winBytes);
+			winBytes.clear();
+		}
+		if (sameGeometry(*winSig, geomSig(b)))
+			crcs.push_back(c);
 	});
 	std::lock_guard lock(crcs_->mutex);
 	return crcs_->byPath.try_emplace(meshPath, std::move(crcs)).first->second;  // node-based: reference stays valid
@@ -230,6 +279,28 @@ std::optional<std::string> LodModelIndex::find(const std::string& fullModel, int
 	if (const Files* p = it->second.any.pick(level))
 		return choose(fullModel, *p, assets);
 	return std::nullopt;
+}
+
+std::vector<std::string> LodModelIndex::findAll(const std::string& fullModel, int level, const vfs::AssetSource& assets) const
+{
+	std::vector<std::string> out;
+	if (fullModel.empty())
+		return out;
+	auto it = byName_.find(stemOf(fullModel));
+	if (it == byName_.end())
+		return out;
+	auto push = [&](const std::string& path) {
+		if (!std::ranges::contains(out, path))
+			out.push_back(path);
+	};
+	if (!it->second.crc.empty())
+		for (uint32_t crc : copyCrcs(meshesPathOf(fullModel), assets))
+			if (auto c = it->second.crc.find(crc); c != it->second.crc.end())
+				if (const Files* p = c->second.pick(level))
+					push(choose(fullModel, *p, assets));
+	if (const Files* p = it->second.any.pick(level))
+		push(choose(fullModel, *p, assets));
+	return out;
 }
 
 bool LodModelIndex::fitsEarlier(const std::string& fullModel, const std::string& earlierModel, const std::string& lodPath, const vfs::AssetSource& assets) const

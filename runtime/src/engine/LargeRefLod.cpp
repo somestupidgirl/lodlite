@@ -2,6 +2,7 @@
 
 #include "engine/CallHook.h"
 #include "engine/TerrainLod.h"
+#include "util/Profile.h"
 
 namespace lodlite::engine {
 
@@ -105,11 +106,16 @@ namespace {
 	constexpr std::uint32_t kCheckMs = 250;
 
 	// Per terrain manager (each has its own quadtree): main thread only (terrain tick).
+	struct HandledCell
+	{
+		std::uint32_t hideAtMs = 0;
+		const std::byte* block = nullptr;  // loaded objectBlock updated; reloads get a new block
+	};
 	struct RefreshState
 	{
 		std::uint32_t lastCheckMs = 0;
 		RE::TESWorldSpace* world = nullptr;
-		std::unordered_map<std::uint32_t, std::uint32_t> refreshed;  // cell key -> hide time handled
+		std::unordered_map<std::uint32_t, HandledCell> refreshed;  // cell key -> hide time + block handled
 	};
 	std::unordered_map<std::byte*, RefreshState> s_refresh;
 
@@ -120,6 +126,7 @@ namespace {
 		if (now - st.lastCheckMs < kCheckMs)
 			return;
 		st.lastCheckMs = now;
+		prof::Scope profScope(prof::Bucket::kRefresh, 0);
 		auto* world = TerrainWorld(a_manager);
 		if (!world)
 			return;
@@ -136,38 +143,55 @@ namespace {
 			auto& countdowns = *reinterpret_cast<Countdowns*>(data + kCountdownOffset);
 			std::erase_if(refreshed, [&](const auto& e) {
 				auto it = countdowns.find(e.first);
-				return it == countdowns.end() || it->second.hideAtMs != e.second;
+				return it == countdowns.end() || it->second.hideAtMs != e.second.hideAtMs;
 			});
-			for (auto& [key, c] : countdowns)
-				if (c.hideAtMs != kUnset && static_cast<std::int32_t>(now - c.hideAtMs) > 0 && !refreshed.contains(key)) {
-					due.push_back(key);
-					dueHideAt.push_back(c.hideAtMs);
+			for (auto& [key, c] : countdowns) {
+				if (c.hideAtMs == kUnset || static_cast<std::int32_t>(now - c.hideAtMs) <= 0)
+					continue;
+				if (const auto it = refreshed.find(key); it != refreshed.end()) {
+					// If the node's object LOD block was unloaded and reloaded (occlusion or
+					// teleport/world change) while countdowns kept the same hideAtMs, re-run
+					// UpdateSegments so the reloaded block hides its -LargeRef segments too.
+					if (LoadedObjectBlock(a_manager, key) == it->second.block)
+						continue;
+					refreshed.erase(it);
 				}
+				due.push_back(key);
+				dueHideAt.push_back(c.hideAtMs);
+			}
 		}
 		// Only cells whose node was updated count as handled; the others (block still loading, or no
 		// level-4 node there) are tried again next check, a quadtree walk each.
 		const auto reached = RefreshCellSegments(a_manager, due);
+		profScope.SetCount(static_cast<std::uint32_t>(due.size()));
 		for (std::size_t i = 0; i < due.size(); ++i)
 			if (reached[i])
-				refreshed.emplace(due[i], dueHideAt[i]);
+				refreshed.emplace(due[i], HandledCell{ dueHideAt[i], reached[i] });
 	}
 
 }
 
 void InstallLargeRefLodFix(LargeRefListener* a_listener)
 {
-	// The two callers of sub_14028CDE0 (ID 18236): sub_14028C6A0 (ID 18232) and sub_14028CA20 (ID 18234);
-	// the terrain tick (engine/TerrainLod);
-	// the two callers of sub_14028D1C0 (ID 18237): ID 18233 +0x201 and ID 18235 +0x1F6.
-	if (!HookCall<CellEnteredGrid>(REL::ID(18232), 0x99, REL::ID(18236), "large ref LOD fix") ||
-		!HookCall<CellEnteredGrid>(REL::ID(18234), 0xE9, REL::ID(18236), "large ref LOD fix") || !InstallTerrainTick())
+	// Callers of CellEntered (SE 17821, AE 18236):
+	//   - caller 1: SE 17817 / AE 18232 (+0x99)
+	//   - caller 2: AE 18234 (+0xE9); on SE 1.5.97, 17819 calls 17817 directly rather than inlining it.
+	// Callers of CellLeft (SE 17822, AE 18237):
+	//   - caller 1: SE 17818 (+0x151) / AE 18233 (+0x201)
+	//   - caller 2: SE 17820 (+0x1D7) / AE 18235 (+0x1F6)
+	const bool enter1 = HookCall<CellEnteredGrid>(REL::RelocationID(17817, 18232), REL::RelocationID(17821, 18236), 0x140, 0, 0x99, "large ref LOD fix");
+	const bool enter2 = REL::Module::IsSE() ||
+		HookCall<CellEnteredGrid>(REL::RelocationID(0, 18234), REL::RelocationID(0, 18236), 0x180, 0, 0xE9, "large ref LOD fix");
+	if (!enter1 || !enter2 || !InstallTerrainTick())
 		return;
 	AddTerrainTick(RefreshExpired);
 	logger::info("large ref LOD fix installed");
 	if (!a_listener)
 		return;
-	if (!HookCall<CellLeftGrid>(REL::ID(18233), 0x201, REL::ID(18237), "large ref grid") ||
-		!HookCall<CellLeftGrid>(REL::ID(18235), 0x1F6, REL::ID(18237), "large ref grid")) {
+	const std::ptrdiff_t leave1Hint = REL::Module::IsSE() ? 0x151 : 0x201;
+	const std::ptrdiff_t leave2Hint = REL::Module::IsSE() ? 0x1D7 : 0x1F6;
+	if (!HookCall<CellLeftGrid>(REL::RelocationID(17818, 18233), REL::RelocationID(17822, 18237), 0x300, 0, leave1Hint, "large ref grid") ||
+		!HookCall<CellLeftGrid>(REL::RelocationID(17820, 18235), REL::RelocationID(17822, 18237), 0x300, 0, leave2Hint, "large ref grid")) {
 		logger::error("large ref grid: cell-left hook not installed, no listener");
 		return;
 	}

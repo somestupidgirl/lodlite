@@ -54,4 +54,15 @@ std::optional<std::array<uint32_t, 2>> ddsSize(const std::vector<uint8_t>& bytes
 // headers, BC6H HDR float formats, and unsupported DX10 planar/video formats).
 bool isSkyrimLoadableDds(std::span<const uint8_t> bytes);
 
+struct DownscaledDds {
+	std::vector<uint8_t> bytes;
+	bool sliced = false;  // true: fast zero-reencode mip slice; false: decoded and re-encoded (or copied as-is)
+};
+
+// Caps a Skyrim-loadable DDS to at most maxSize on each side (preserving aspect ratio).
+// When the source already carries a mip level <= maxSize with valid block dimensions, slices
+// the existing compressed mip chain directly with zero decode/re-encode. Falls back to decode,
+// halve, and BC7 encode only for single-mip or non-sliceable files. nullopt on failure.
+std::optional<DownscaledDds> downscaleDdsToMax(const std::vector<uint8_t>& bytes, uint32_t maxSize, Gpu* gpu = nullptr);
+
 }

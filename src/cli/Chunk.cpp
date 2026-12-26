@@ -219,14 +219,14 @@ int chunk(const Args& a)
 			std::println("  missing texture {}", t);
 		for (auto& m : cs.failedModels)
 			std::println("  no impostor for {}", m);
-		treeAtlas = lod::TreeAtlas::pack(used, 4096, 8192, true);
+		treeAtlas = lod::TreeAtlas::pack(used);
 		lod::BillboardStyle style;
 		style.diffuse = atlasPath;
-		style.normal = atlasPath.substr(0, atlasPath.size() - 4) + "_n.dds";
+		style.normal = lod::treeAtlasPagePath(atlasPath, 0, true);
 		const auto bbDetail = a.level == 4 ? lod::BillboardDetail::Relief : lod::BillboardDetail::Flat;
 		const auto bs = lod::appendBillboards(shapes, st.trees, cache, *treeAtlas, style, rules, bbDetail);
-		std::println("tree billboards: {} trees from {} models, {} tris ({} quad-eq); {} below {:.0f} units, {} without impostor; atlas {}x{}", bs.trees, used.size(),
-			bs.triangles, bs.quads, bs.small, rules.minHeight, bs.skipped, treeAtlas->width(), treeAtlas->height());
+		std::println("tree billboards: {} trees from {} models, {} tris ({} quad-eq); {} below {:.0f} units, {} without impostor; atlas {} page(s) ({}x{})",
+			bs.trees, used.size(), bs.triangles, bs.quads, bs.small, rules.minHeight, bs.skipped, treeAtlas->pageCount(), treeAtlas->width(), treeAtlas->height());
 	}
 	if (a.trees && !st.trees.empty()) {
 		st.shapes = shapes.size();

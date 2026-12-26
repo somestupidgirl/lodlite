@@ -1,6 +1,8 @@
 #include "lod/StandIns.h"
 
 #include "engine/Frame.h"
+#include "lod/CloneLoader.h"
+#include "util/Profile.h"
 
 #include <cctype>
 #include <chrono>
@@ -79,6 +81,7 @@ namespace lodlite::lod
 		};
 
 		CellLists lists;
+		std::unordered_set<RE::FormID> inflight;  // main thread only
 
 		// lodlite_cli names the model's root this way (writeStandInModels).
 		std::string nodeName(std::string_view world, std::int32_t x, std::int32_t y)
@@ -94,10 +97,45 @@ namespace lodlite::lod
 			return false;
 		}
 
+		void finishAttach(RE::FormID cellId, const std::string& world, std::int32_t cx, std::int32_t cy, const std::string& path, CloneResult res)
+		{
+			inflight.erase(cellId);
+			if (!res.node) {
+				logger::warn("stand-ins: cannot load meshes\\{}", path);
+				return;
+			}
+			auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(cellId);
+			if (!cell || !cell->IsExteriorCell() || !cell->IsAttached())
+				return;
+			auto& data = cell->GetRuntimeData();
+			if (!data.worldSpace || cell == data.worldSpace->persistentCell)
+				return;
+			const auto* xy = cell->GetCoordinates();
+			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
+			if (!xy || xy->cellX != cx || xy->cellY != cy || !cell3D)
+				return;
+			if (attached(*cell3D, nodeName(world, cx, cy)))
+				return;
+
+			const auto t0 = std::chrono::steady_clock::now();
+			prof::Scope attScope(prof::Bucket::kAttach);
+			// The model's origin is the cell centre at height 0 (standInOrigin).
+			RE::NiTransform at;
+			at.translate = { (cx + 0.5f) * kCellSize, (cy + 0.5f) * kCellSize, 0.0f };
+			res.node->local = cell3D->world.Invert() * at;
+			cell3D->AttachChild(res.node.get(), false);  // appended: the cell node's own children keep their slots
+			RE::NiUpdateData update{};
+			res.node->Update(update);
+			const double attachMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			if (prof::Enabled())
+				prof::NoteSlowest("standin", path, attachMs);
+			logger::info("stand-ins: {} {},{} attached (load {:.1f} ms, attach {:.2f} ms)", world, cx, cy, res.loadMs, attachMs);
+		}
+
 		void attach(RE::FormID cellId)
 		{
 			auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(cellId);
-			if (!cell || !cell->IsExteriorCell())
+			if (!cell || !cell->IsExteriorCell() || !cell->IsAttached())
 				return;
 			auto& data = cell->GetRuntimeData();
 			if (!data.worldSpace || cell == data.worldSpace->persistentCell)
@@ -111,8 +149,25 @@ namespace lodlite::lod
 			if (attached(*cell3D, name))
 				return;
 
-			const auto t0 = std::chrono::steady_clock::now();
 			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", world, xy->cellX, xy->cellY);
+			if (!CloneLoaderFailed()) {
+				if (inflight.contains(cellId))
+					return;
+				inflight.insert(cellId);
+				CloneRequest req;
+				req.model = path;
+				req.applyTextureSwaps = false;
+				req.applyDirectionalMaterial = false;
+				req.priority = true;
+				QueueCloneLoad(std::move(req), [cellId, worldName = std::string(world), cx = xy->cellX, cy = xy->cellY, path](CloneResult res) {
+					finishAttach(cellId, worldName, cx, cy, path, std::move(res));
+				});
+				return;
+			}
+
+			// Fallback when the background Havok loader is unavailable.
+			const auto t0 = std::chrono::steady_clock::now();
+			prof::Scope profScope(prof::Bucket::kStandIn);
 			RE::NiPointer<RE::NiNode> model;
 			const RE::BSModelDB::DBTraits::ArgsType args{};
 			if (RE::BSModelDB::Demand(path.c_str(), model, args) != RE::BSResource::ErrorCode::kNone || !model) {
@@ -131,8 +186,10 @@ namespace lodlite::lod
 			cell3D->AttachChild(node, false);  // appended: the cell node's own children keep their slots
 			RE::NiUpdateData update{};
 			node->Update(update);
-			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", world, xy->cellX, xy->cellY,
-				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			if (prof::Enabled())
+				prof::NoteSlowest("standin", path, ms);
+			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", world, xy->cellX, xy->cellY, ms);
 		}
 
 		class CellLoaded final : public RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
@@ -153,6 +210,7 @@ namespace lodlite::lod
 
 	void InstallStandIns()
 	{
+		StartCloneLoader();
 		static CellLoaded sink;
 		auto* events = RE::ScriptEventSourceHolder::GetSingleton();
 		if (!events) {

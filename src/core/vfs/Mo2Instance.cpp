@@ -17,7 +17,7 @@ namespace {
 
 	std::vector<std::string> readLines(const fs::path& p)
 	{
-		std::ifstream in(p, std::ios::binary);
+		std::ifstream in(winLongPath(p), std::ios::binary);
 		std::vector<std::string> lines;
 		std::string line;
 		while (std::getline(in, line)) {
@@ -55,6 +55,59 @@ namespace {
 
 	// Plugins the game loads without a plugins.txt entry.
 	constexpr const char* kImplicit[] = {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"};
+	// Implicit masters for total conversions (loaded without a plugins.txt entry only when present on disk).
+	constexpr const char* kOptionalImplicit[] = {"Enderal - Forgotten Stories.esm"};
+
+	// Appends sResourceArchiveList then sResourceArchiveList2 from [Archive] in one INI file.
+	void appendIniArchives(const fs::path& iniFile, std::vector<std::string>& out)
+	{
+		std::vector<std::string> list1, list2;
+		bool inArchive = false;
+		auto splitInto = [](const std::string& list, std::vector<std::string>& dst) {
+			size_t start = 0;
+			while (start <= list.size()) {
+				size_t end = list.find(',', start);
+				if (end == std::string::npos)
+					end = list.size();
+				std::string item = trimKey(list.substr(start, end - start));
+				if (!item.empty())
+					dst.push_back(std::move(item));
+				start = end + 1;
+			}
+		};
+		for (auto& raw : readLines(iniFile)) {
+			const std::string line = trimKey(raw);
+			if (line.empty() || line[0] == ';' || line[0] == '#')
+				continue;
+			if (line[0] == '[') {
+				const size_t close = line.find(']');
+				inArchive = close != std::string::npos && iequals(trimKey(line.substr(1, close - 1)), "Archive");
+				continue;
+			}
+			if (!inArchive)
+				continue;
+			const auto eq = line.find('=');
+			if (eq == std::string::npos)
+				continue;
+			const std::string k = trimKey(line.substr(0, eq));
+			if (iequals(k, "sResourceArchiveList"))
+				splitInto(line.substr(eq + 1), list1);
+			else if (iequals(k, "sResourceArchiveList2"))
+				splitInto(line.substr(eq + 1), list2);
+		}
+		out.insert(out.end(), std::make_move_iterator(list1.begin()), std::make_move_iterator(list1.end()));
+		out.insert(out.end(), std::make_move_iterator(list2.begin()), std::make_move_iterator(list2.end()));
+	}
+
+	fs::path siblingCustomIni(const fs::path& baseIni)
+	{
+		if (baseIni.empty())
+			return {};
+		const std::string stem = pathU8(baseIni.stem());
+		if (stem.empty())
+			return {};
+		return baseIni.parent_path() / u8path(stem + "Custom.ini");
+	}
 
 }
 
@@ -116,6 +169,14 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 	if (m.profileDir_.empty() || !fs::is_directory(m.profileDir_))
 		throw std::runtime_error(std::format("MO2 profile '{}' not found in {}", profile, pathU8(m.profileDir_.parent_path())));
 	m.skyrimIni_ = !overrides.skyrimIni.empty() ? overrides.skyrimIni : m.profileDir_ / "Skyrim.ini";
+	{
+		std::error_code ec;
+		if (!fs::is_regular_file(winLongPath(m.skyrimIni_), ec)) {
+			const fs::path enderalIni = m.skyrimIni_.parent_path() / "Enderal.ini";
+			if (fs::is_regular_file(winLongPath(enderalIni), ec))
+				m.skyrimIni_ = enderalIni;
+		}
+	}
 
 	const auto skip = [&](const fs::path& dir) { return skipMod && skipMod(dir); };
 	if (!skip(overwriteDir))
@@ -145,55 +206,48 @@ Mo2Instance Mo2Instance::open(const fs::path& instanceDir, std::string profile, 
 	return m;
 }
 
-std::vector<std::string> Mo2Instance::iniArchives() const
+std::vector<std::string> Mo2Instance::iniArchives(const std::vector<std::string>& pluginsInOrder) const
 {
 	std::vector<std::string> out;
-	for (const char* key : {"sResourceArchiveList", "sResourceArchiveList2"}) {
-		for (auto& line : readLines(skyrimIni_)) {
-			auto eq = line.find('=');
-			if (eq == std::string::npos)
-				continue;
-			std::string k = line.substr(0, eq);
-			while (!k.empty() && k.back() == ' ') k.pop_back();
-			if (!iequals(k, key))
-				continue;
-			std::string list = line.substr(eq + 1);
-			size_t start = 0;
-			while (start <= list.size()) {
-				size_t end = list.find(',', start);
-				if (end == std::string::npos) end = list.size();
-				std::string item = list.substr(start, end - start);
-				while (!item.empty() && item.front() == ' ') item.erase(0, 1);
-				while (!item.empty() && item.back() == ' ') item.pop_back();
-				if (!item.empty()) out.push_back(item);
-				start = end + 1;
-			}
-		}
+	appendIniArchives(skyrimIni_, out);
+	if (const fs::path custom = siblingCustomIni(skyrimIni_); !custom.empty())
+		appendIniArchives(custom, out);
+	// Per-plugin INIs (<PluginStem>.ini, e.g. Enderal - Forgotten Stories.ini): loaded by the
+	// engine alongside their plugin and used to mount custom-named BSAs.
+	std::unordered_set<std::string> seenInis;
+	for (const auto& plugin : pluginsInOrder) {
+		const std::string stem = pathU8(u8path(plugin).stem());
+		if (stem.empty() || !seenInis.insert(lower(stem)).second)
+			continue;
+		if (auto ini = resolve(u8path(stem + ".ini")))
+			appendIniArchives(*ini, out);
 	}
 	return out;
 }
 
 std::string Mo2Instance::iniSetting(std::string_view section, std::string_view key) const
 {
-	const auto trim = [](std::string s) {
-		while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r'))
-			s.pop_back();
-		while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
-			s.erase(0, 1);
-		return s;
-	};
-	bool inSection = false;
-	for (auto& raw : readLines(skyrimIni_)) {
-		const std::string line = trim(raw);
-		if (line.starts_with('[')) {
-			inSection = line.size() >= 2 && iequals(trim(line.substr(1, line.find(']') - 1)), section);
-			continue;
+	auto readFrom = [&](const fs::path& file) -> std::string {
+		bool inSection = false;
+		for (auto& raw : readLines(file)) {
+			const std::string line = trimKey(raw);
+			if (line.empty() || line[0] == ';' || line[0] == '#')
+				continue;
+			if (line.starts_with('[')) {
+				const size_t close = line.find(']');
+				inSection = close != std::string::npos && iequals(trimKey(line.substr(1, close - 1)), section);
+				continue;
+			}
+			const auto eq = line.find('=');
+			if (inSection && eq != std::string::npos && iequals(trimKey(line.substr(0, eq)), key))
+				return trimKey(line.substr(eq + 1));
 		}
-		const auto eq = line.find('=');
-		if (inSection && eq != std::string::npos && iequals(trim(line.substr(0, eq)), key))
-			return trim(line.substr(eq + 1));
-	}
-	return {};
+		return {};
+	};
+	if (const fs::path custom = siblingCustomIni(skyrimIni_); !custom.empty())
+		if (std::string v = readFrom(custom); !v.empty())
+			return v;
+	return readFrom(skyrimIni_);
 }
 
 std::optional<fs::path> Mo2Instance::resolve(const fs::path& relative) const
@@ -226,6 +280,9 @@ std::vector<std::pair<std::string, fs::path>> Mo2Instance::plugins(std::vector<s
 	};
 	for (auto name : kImplicit)
 		add(name);
+	for (auto name : kOptionalImplicit)
+		if (resolve(u8path(name)))
+			add(name);
 	for (auto& line : readLines(gameDir_ / "Skyrim.ccc"))  // Creation Club plugins present on disk
 		if (!line.empty() && resolve(u8path(line)))
 			add(line);

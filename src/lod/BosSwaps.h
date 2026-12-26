@@ -24,6 +24,8 @@ struct BosStats {
 	size_t formSwaps = 0;
 	size_t transforms = 0;
 	size_t skippedRandom = 0;
+	size_t skippedCrossCell = 0;
+	std::string sampleCrossCell;
 };
 
 struct BosFileHash {

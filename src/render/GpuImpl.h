@@ -3,6 +3,8 @@
 #include "Gpu.h"
 
 #include <d3d11.h>
+#include <atomic>
+#include <cstdint>
 #include <stdexcept>
 #include <format>
 #include <mutex>
@@ -19,6 +21,9 @@ struct Gpu::Impl {
 	// (saveDds' BC7 compress). ViewBaker uses the context from one thread only.
 	std::mutex contextMutex;
 	std::string adapter;
+	uint64_t dedicatedVramMB = 0;
+	bool isSoftware = false;
+	std::atomic<bool> gpuCompressFailed{false};
 };
 
 inline void check(HRESULT hr, const char* what)

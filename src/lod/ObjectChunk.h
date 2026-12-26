@@ -53,13 +53,23 @@ public:
 	// Distance from a LOD model's origin to the farthest corner of its bounding box, in model units:
 	// an upper bound of its reach around the ref's position at any rotation; 0 when missing.
 	float reach(const std::string& path);
+	// Axis-aligned bounds {lo, hi} of a LOD model in model units; all 0 when missing.
+	std::pair<std::array<float, 3>, std::array<float, 3>> boundsOf(const std::string& path);
 	// LOD models that lost ground-blend skirts (dropGroundBlend), with the shapes dropped from each.
 	std::map<std::string, size_t> groundBlendModels() const;
 	// True when the DDS at Data-relative 'path' is in a format Skyrim SE can load directly (or is
 	// lodlite's own generated texture / absent, which is handled separately). Memoized per path.
 	bool isLoadableTexture(const std::string& path);
-	// True when any shape of the dressed model names a non-lodlite diffuse texture that is missing
-	// from VFS or unloadable (used to reject broken tree _lod meshes that expect TexGen output).
+	// True when the DDS at Data-relative 'path' exists, is Skyrim-loadable, and exceeds maxSize
+	// on either dimension (needs a mip-sliced tiling LOD copy). Memoized per path.
+	bool needsTilingCap(const std::string& path, uint32_t maxSize = kMaxTilingLodTextureSize);
+	// Counts of solid dressed shapes whose diffuse texture is valid vs missing/unloadable.
+	struct TextureHealth {
+		size_t valid = 0, missing = 0;
+	};
+	TextureHealth textureHealth(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps = {});
+	// True when any shape of the dressed model names a diffuse texture that is missing from VFS or
+	// unloadable (used to reject broken shipped _lod meshes that expect TexGen output).
 	bool hasMissingDiffuse(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps = {});
 
 private:
@@ -84,7 +94,13 @@ private:
 		size_t file = 0, dressedMax = 0;
 	};
 	std::map<std::string, SkirtCount> groundBlend_;
-	std::unordered_map<std::string, bool> ddsLoadable_;
+	struct DdsInfo {
+		bool loadable = true;
+		uint32_t width = 0, height = 0;
+	};
+	DdsInfo ddsInfo(const std::string& path);
+	std::unordered_map<std::string, DdsInfo> ddsInfo_;
+	std::map<std::tuple<std::string, std::string, uint64_t>, TextureHealth> health_;
 };
 
 // A reference placed in a chunk's cells: in the chunk's world or a merged child world.
@@ -99,10 +115,12 @@ struct ChunkRef {
 // else its MNAM (statics). Path as found: file-name matches start with meshes\\, MNAM does not.
 struct LodModelChoice {
 	std::string path;
-	const char* source = "";  // "file name", "file name (earlier model)", "MNAM" or "generated"
-	bool generated = false;   // path is an autoLodPath: simplified from the full model (AutoLod)
+	const char* source = "";        // "file name", "file name (earlier model)", "MNAM" or "generated"
+	bool generated = false;         // path is an autoLodPath: simplified from the full model (AutoLod)
+	bool brokenLodFallback = false; // AutoLod substituting for a shipped _lod with missing textures (bypass minSize)
 };
 std::optional<LodModelChoice> chooseLodModel(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets);
+std::vector<LodModelChoice> chooseLodModelCandidates(const world::BaseObject& base, int levelIdx, const LodModelIndex* lodModels, const vfs::AssetSource& assets);
 
 // Objects this large (LOD model bounds diagonal x ref scale, world units) are on the skyline at
 // every distance (mountains, cliffs): they show the next finer level's model (LOD8 the LOD4
@@ -121,24 +139,65 @@ bool isRockClutter(const world::BaseObject& base);
 // one exists (refs below AutoLodConfig::minSize are dropped by classifyRef, not here, so the input
 // hash needs no model read). The chunk builder and the chunk input hash both use it.
 std::optional<LodModelChoice> refLodModel(const world::BaseObject& base, float scale, int level, const LodModelIndex* lodModels,
-	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr);
+	const vfs::AssetSource& assets, MeshCache& meshes, const AutoLodConfig* autoLod = nullptr, std::span<const TextureSwap> swaps = {});
 
 // Every ref of a world and its merged child worlds, sorted by FormID.
 struct ChildWorldLod;
 std::vector<ChunkRef> worldRefs(const world::Worldspace* world, const std::vector<ChildWorldLod>& merged);
 
-// Child-world refs that repeat a parent-world ref (same model, within 8 units): cities often
-// place their walls in both worlds; LOD draws them once. Built from the refs at hand (a
-// chunk's or a whole world's); only parent refs present in every game count.
+// World-space axis-aligned bounding box derived from a base object's OBND and a placement.
+struct WorldBox {
+	std::array<float, 3> lo{};
+	std::array<float, 3> hi{};
+	bool valid = false;
+
+	float maxExtent() const
+	{
+		return valid ? std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) : 0.0f;
+	}
+};
+WorldBox worldBounds(const world::BaseObject& base, const world::Placement& placement);
+// Fraction of box a's volume covered by box b expanded by margin on each side (0..1).
+float boxCoverage(const WorldBox& a, const WorldBox& b, float margin = 0.0f);
+// Lowercase model basename without folder or extension.
+std::string twinModelStem(std::string_view path);
+// Strips one exterior/interior/city suffix (_ext/ext/_int/int/inner/outer/city) for twin matching.
+std::string normTwinStem(std::string_view stem);
+// Shortest yaw difference in degrees [0, 180].
+float yawDiffDeg(float aRad, float bRad);
+// True for editor/CK marker meshes that never represent visible geometry.
+bool isTwinMarkerModel(std::string_view path);
+
+// Child-world refs that repeat a parent-world ref: cities place their gates, walls, and backdrop
+// rocks in both worlds; LOD and stand-ins draw them once.
+//   strict = true  (childWorldLod): exact model path within 8 u of an always-present parent ref
+//                  (keeps kParentCopyShare city-discovery counts stable).
+//   strict = false (classifyRef / DynamicLod): also catches disabled/deleted parent exact-stem
+//                  twins within 32 u, displaced same/ext-int-inner-outer-city twins with >=50%
+//                  3D OBND overlap, and same-origin symmetric (>=70%) or composite-*lod twins.
 class ParentTwins {
 public:
-	ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs);
+	ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs, bool strict = false);
+	ParentTwins(const world::WorldModel& model, const world::Worldspace* parent);
 	bool contains(const world::Placement* childRef) const;
 
 private:
+	struct Entry {
+		const world::Placement* ref = nullptr;
+		const world::BaseObject* base = nullptr;
+		std::string stem;
+		std::string normStem;
+		WorldBox box;
+		float maxExtent = 0.0f;
+		bool alwaysPresent = false;
+		bool hasLod = false;
+	};
+	void addParentRef(const world::Placement* r);
 	std::string modelOf(const world::Placement* p) const;
 	const world::WorldModel& model_;
+	bool strict_ = false;
 	std::unordered_multimap<std::string, const world::Placement*> parentByModel_;
+	std::unordered_map<uint64_t, std::vector<Entry>> grid_;
 };
 
 // Base types whose references can carry object LOD (file-name matches work for all of them;
@@ -198,6 +257,16 @@ struct ChunkRequest {
 	// Always-present refs promoted to runtime dynamic LOD (animated windmills, waterfalls, ships, fires):
 	// omitted from static BTO chunks so no frozen copy draws under the animated runtime clone.
 	const std::unordered_set<uint32_t>* dynamicRefs = nullptr;
+	// Non-atlased tiling source textures (lower textures\...) whose <= 512px copies exist at
+	// tilingLodTexturePath(src). Null: shapes keep their original texture paths.
+	const std::unordered_set<std::string>* tilingTextures = nullptr;
+	// Optional world-wide ParentTwins built once over parent->refs (avoids chunk-border twin splits
+	// and avoids rebuilding the spatial index per chunk). Null: built from refs.
+	const ParentTwins* twins = nullptr;
+	// Generated lodlite texture paths (lower textures\lodlite\pbr\... and textures\lodlite\texgen\...)
+	// verified present on disk after texture generation; shapes naming a failed generated path fall
+	// back to their loadable source or are skipped instead of emitting purple geometry.
+	const std::unordered_set<std::string>* generatedTextures = nullptr;
 };
 
 // How deep a triangle must be, everywhere, to be clipped. Under the ground: just the gap between
@@ -295,9 +364,10 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 // What a chunk needs before it is built. Ignores req.atlas. Dresses the chunk's LOD models as the
 // build does.
 struct ChunkPlan {
-	std::set<AtlasKey> atlasKeys;    // texture sets buildObjectChunk would take from an atlas (parts inside one texture repeat)
-	std::set<std::string> textures;  // generated textures (textures\lodlite\..., lower case) its dressed models point at, clipped parts too
+	std::set<AtlasKey> atlasKeys;      // texture sets buildObjectChunk would take from an atlas (parts inside one texture repeat)
+	std::set<std::string> textures;    // generated textures (textures\lodlite\..., lower case) its dressed models point at, clipped parts too
+	std::set<std::string> tilingSources;  // non-atlased source textures (lower textures\...) exceeding kMaxTilingLodTextureSize
 };
-ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes);
+ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas = true);
 
 }

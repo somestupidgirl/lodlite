@@ -148,6 +148,23 @@ namespace {
 		return parseFloat(std::string_view(l).substr(lp + 1, rp - lp - 1), pct) && pct >= 100.0f;
 	}
 
+	// In Skyrim, Base Object Swapper hooks a reference when its owning cell loads. A posA(...)
+	// moving a ref >2 cells horizontally (beyond uGridsToLoad=5 radius) or >2 cells upward into the
+	// sky cannot appear at the destination in-game; it indicates a wrong-plugin or wrong-worldspace
+	// FormID typo in a _SWAP.ini (e.g. ~Skyrim.esm instead of ~Dragonborn.esm). Sinking straight
+	// downward (dz < 0) at the same XY is allowed (the common UDR-safe hide pattern).
+	constexpr float kMaxPosADelta = 8192.0f;  // 2 cells
+
+	bool isCrossCellPosA(const world::Placement& p, const TransformOverride& ov)
+	{
+		if (!ov.posA)
+			return false;
+		const float dx = (*ov.posA)[0] - p.pos[0];
+		const float dy = (*ov.posA)[1] - p.pos[1];
+		const float dz = (*ov.posA)[2] - p.pos[2];
+		return std::hypot(dx, dy) > kMaxPosADelta || dz > kMaxPosADelta;
+	}
+
 	void applyTransform(world::Placement& p, const TransformOverride& ov)
 	{
 		if (ov.posA) p.pos = *ov.posA;
@@ -465,23 +482,27 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 				else if (kind == "forms") {
 					sec = Section::Forms;
 					if (parts.size() >= 2 && !parts[1].empty()) {
+						bool hasPositive = false;
 						for (auto f : splitTrimmed(parts[1], ',')) {
 							if (f.empty())
 								continue;
 							const bool neg = f.front() == '-';
 							if (neg) f.erase(0, 1);
+							else hasPositive = true;
 							bool isWorld = false;
 							const uint32_t fid = res.resolveFilter(f, isWorld);
-							if (!fid) {
-								if (!neg)
-									secTemplate.unresolvableFilter = true;  // e.g. interior cell/region filter: skip safely
+							if (!fid)
 								continue;
-							}
 							if (isWorld)
 								(neg ? secTemplate.excludeWorlds : secTemplate.includeWorlds).push_back(fid);
 							else
 								(neg ? secTemplate.excludeLocs : secTemplate.includeLocs).push_back(fid);
 						}
+						// BOS positive comma-filters are OR: keep the rule whenever at least one
+						// positive filter resolved, and skip safely only if none resolved (e.g.
+						// interior cell / region-only filter).
+						if (hasPositive && secTemplate.includeWorlds.empty() && secTemplate.includeLocs.empty())
+							secTemplate.unresolvableFilter = true;
 					}
 				}
 				continue;
@@ -518,6 +539,12 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 						++st.skippedRandom;
 						continue;
 					}
+					if (isCrossCellPosA(p, ov)) {
+						++st.skippedCrossCell;
+						if (st.sampleCrossCell.empty())
+							st.sampleCrossCell = std::format("{} ({})", cols[0], file);
+						continue;
+					}
 					if (ov.any()) {
 						applyTransform(p, ov);
 						++st.transforms;
@@ -526,6 +553,17 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 					if (cols[1].find(',') != std::string::npos) {
 						++st.skippedRandom;
 						continue;  // random pool
+					}
+					TransformOverride ov;
+					const bool hasXform = cols.size() >= 3 && looksLikeTransforms(cols[2]);
+					if (hasXform) {
+						ov = parseTransforms(cols[2]);
+						if (isCrossCellPosA(p, ov)) {
+							++st.skippedCrossCell;
+							if (st.sampleCrossCell.empty())
+								st.sampleCrossCell = std::format("{} ({})", cols[0], file);
+							continue;  // wrong-plugin/worldspace ref target: skip both base swap and transform
+						}
 					}
 					const uint32_t newBase = res.resolveBase(cols[1]);
 					if (newBase) {
@@ -536,12 +574,9 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 							p.base = newBase;
 						++st.refSwaps;
 					}
-					if (cols.size() >= 3 && looksLikeTransforms(cols[2])) {
-						const auto ov = parseTransforms(cols[2]);
-						if (!ov.hasRandom && ov.any()) {
-							applyTransform(p, ov);
-							++st.transforms;
-						}
+					if (hasXform && !ov.hasRandom && ov.any()) {
+						applyTransform(p, ov);
+						++st.transforms;
 					}
 				}
 			} else if (sec == Section::Forms) {
@@ -624,6 +659,10 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 			}
 			if (!winner)
 				continue;
+			if (isCrossCellPosA(p, winner->xform)) {
+				++st.skippedCrossCell;
+				continue;
+			}
 			if (winner->newBase) {
 				if (winner->newBase == 0x3Bu)
 					p.flags |= esp::RecFlag::Deleted;

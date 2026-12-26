@@ -44,8 +44,13 @@ namespace {
 	}
 }
 
-LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSource& assets)
+LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSource& assets,
+	std::span<const std::string> excludeWorlds)
 {
+	std::set<std::string> excluded;
+	for (const auto& e : excludeWorlds)
+		if (auto lo = lower(e); !lo.empty())
+			excluded.insert(std::move(lo));
 	const auto shipped = shippedObjectLod(assets);
 	// lodsettings\<world>.lod, by lower-case editor ID
 	std::map<std::string, std::string> settings;
@@ -65,6 +70,10 @@ LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSour
 			continue;
 		const std::string file = st->second;
 		settings.erase(st);
+		if (excluded.contains(lower(w->editorId))) {
+			sel.skipped.push_back(std::format("{}: excluded by user setting", w->editorId));
+			continue;
+		}
 		if (w->parent && (w->parentFlags & world::kParentUseLod)) {
 			sel.skipped.push_back(std::format("{}: {} (uses its parent's LOD)", w->editorId, file));
 			continue;
@@ -103,17 +112,33 @@ LodWorldSelection lodWorlds(const world::WorldModel& model, const vfs::AssetSour
 	return sel;
 }
 
-uint64_t lodWorldsKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins)
+uint64_t lodWorldsKey(const vfs::AssetSource& assets, const std::vector<std::string>& plugins,
+	std::optional<uint64_t> pluginsKey, std::span<const std::string> excludeWorlds)
 {
 	Fnv h;
 	h.str(kHeader);
-	for (const auto& p : plugins)
-		if (!world::isGeneratedLodPlugin(p))
-			h.str(vfs::normalizePath(p)).add(assets.stamp(p));
+	if (pluginsKey) {
+		h.add(*pluginsKey);
+	} else {
+		for (const auto& p : plugins)
+			if (!world::isGeneratedLodPlugin(p))
+				h.str(vfs::normalizePath(p)).add(assets.stamp(p));
+	}
 	h.add(assets.fingerprint({"lodsettings"}, {}));
 	for (auto& [world, chunks] : shippedObjectLod(assets))
 		for (auto& c : chunks)
 			h.str(c.path).str(c.origin);
+	if (!excludeWorlds.empty()) {
+		std::set<std::string> excluded;
+		for (const auto& e : excludeWorlds)
+			if (auto lo = lower(e); !lo.empty())
+				excluded.insert(std::move(lo));
+		if (!excluded.empty()) {
+			h.str("exclude");
+			for (const auto& e : excluded)
+				h.str(e);
+		}
+	}
 	return h.h;
 }
 

@@ -23,4 +23,7 @@ namespace lodlite::lod {
 // The listener to pass to engine::InstallLargeRefLodFix.
 engine::LargeRefListener* MidRingListener();
 
+// Hides/shows the mid-ring root while the World Map (MapMenu) is open.
+void SetMidRingMapOpen(bool a_open);
+
 }

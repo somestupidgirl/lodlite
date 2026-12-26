@@ -435,7 +435,7 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 	const TreeAtlas& atlas, const BillboardStyle& style, const TreeLodRules& rules, BillboardDetail detail)
 {
 	BillboardStats st;
-	size_t open[2] = {SIZE_MAX, SIZE_MAX};  // by large-ref state
+	std::unordered_map<uint64_t, size_t> open;  // (page << 1) | large
 	std::unordered_map<const TreeImpostor*, ModelMesh> templates;
 
 	for (auto& t : trees) {
@@ -444,10 +444,12 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 			++st.small;
 			continue;
 		}
-		if (!imp || !atlas.rect(*imp, 0)) {
+		const auto pageOpt = imp ? atlas.page(*imp) : std::nullopt;
+		if (!imp || !pageOpt || !atlas.rect(*imp, 0)) {
 			++st.skipped;
 			continue;
 		}
+		const uint32_t page = *pageOpt;
 		auto it = templates.find(imp);
 		if (it == templates.end())
 			it = templates.emplace(imp, buildModelMesh(*imp, atlas, style, detail)).first;
@@ -458,13 +460,17 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 		}
 		++st.trees;
 
-		size_t& slot = open[t.large];
+		const uint64_t bucketKey = (uint64_t{page} << 1) | (t.large ? 1u : 0u);
+		auto [openIt, inserted] = open.emplace(bucketKey, SIZE_MAX);
+		size_t& slot = openIt->second;
 		if (slot == SIZE_MAX || !nif::shapeHasRoom(shapes[slot], tmpl.verts.size(), tmpl.tris.size())) {
+			const std::string pageDiffuse = treeAtlasPagePath(style.diffuse, page, false);
+			const std::string pageNormal = treeAtlasPagePath(style.diffuse, page, true);
 			nif::LodShape s;
 			s.name = "treepassthru";
-			s.diffuse = style.diffuse;
-			s.normal = style.normal;
-			s.glow = style.diffuse;  // soft light mask: the atlas itself
+			s.diffuse = pageDiffuse;
+			s.normal = pageNormal;
+			s.glow = pageDiffuse;  // soft light mask: the atlas itself
 			s.softLighting = style.softLighting;
 			s.rimPower = style.rimPower;
 			s.clampMode = 0;         // CLAMP_S_CLAMP_T: no atlas edge wrap bleeding

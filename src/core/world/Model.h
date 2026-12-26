@@ -52,6 +52,9 @@ struct BaseObject {
 	uint32_t material = 0;
 	// MODL's MODS: texture sets the game puts on some of the model's shapes.
 	std::vector<AlternateTexture> alternates;
+	// OBND: object bounds (minX, minY, minZ, maxX, maxY, maxZ) in model units.
+	std::array<int16_t, 6> bounds{};
+	bool hasBounds = false;
 
 	bool hasLodModel() const
 	{
@@ -91,6 +94,8 @@ struct Placement {
 	// overlapping duplicate geometry.
 	bool isFullLod() const;
 	uint16_t plugin = 0;            // load-order entry of the winning record
+	std::array<int, 2> ownerCell{}; // exterior CELL XCLC grid of the winning non-persistent record
+	bool hasOwnerCell = false;      // true for non-persistent exterior refs inside a gridded CELL
 
 	std::array<int, 2> cell() const;  // exterior cell grid from position
 };

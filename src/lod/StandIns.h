@@ -18,15 +18,22 @@
 
 namespace lodlite::lod {
 
-// Child refs the parent already repeats with a "<model>LOD" stand-in of its own (vanilla's
-// WRCastleMainBuilding01LOD), within 64 units.
+// Child refs the parent already draws when the cell loads: vanilla "<model>LOD"/"<model>_LOD"
+// stand-ins, nudged same/normalized-stem border twins, and same-origin OBND-covered twins.
 class ParentLodStandIns {
 public:
 	ParentLodStandIns(const world::WorldModel& model, const world::Worldspace* parent);
 	bool contains(const world::Placement& childRef, const world::BaseObject& base) const;
 
 private:
-	std::unordered_multimap<std::string, const world::Placement*> byStem_;
+	struct Entry {
+		const world::Placement* ref = nullptr;
+		std::string stem;
+		std::string normStem;
+		WorldBox box;
+		float maxExtent = 0.0f;
+	};
+	std::unordered_map<uint64_t, std::vector<Entry>> grid_;
 };
 
 // The triangles of a built chunk that child-world refs put there (RefOutcome spans), with
