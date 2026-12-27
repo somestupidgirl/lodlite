@@ -162,11 +162,25 @@ LodModelIndex LodModelIndex::build(const vfs::AssetSource& assets, bool pickByFi
 
 	// name[_CRC32]_lod[_N | N]
 	static const std::regex re(R"(^(.+?)(?:_([0-9a-f]{8}))?_lod(?:_?([0-4]))?$)");
+	// name[_CRC32]passthru_lod: DynDOLOD's 3D tree LOD models (the plain pattern above took them
+	// as models of a full model named "...passthru", which none is)
+	static const std::regex treeRe(R"(^(.+?)(?:_([0-9a-f]{8}))?passthru_lod$)");
 	LodModelIndex idx;
 	idx.pickByFit_ = pickByFit;
 	for (auto& f : found) {
 		const std::string stem = stemOf(f.path);
 		std::smatch m;
+		if (std::regex_match(stem, m, treeRe)) {
+			if (m[1].str().ends_with("_dyndolod"))
+				continue;
+			auto& e = idx.tree3d_[m[1].str()];
+			Files& files = (m[2].matched ? e.crc[static_cast<uint32_t>(std::stoul(m[2].str(), nullptr, 16))] : e.any).plain;
+			if (!files.empty() && folderRank(files.back()) < f.rank)  // a higher folder overrides
+				files.clear();
+			files.push_back(f.path);
+			++idx.tree3dFiles_;
+			continue;
+		}
 		if (!std::regex_match(stem, m, re) || m[1].str().ends_with("_dyndolod"))
 			continue;
 		auto& e = idx.byName_[m[1].str()];
@@ -266,10 +280,20 @@ LodModelIndex::FitStats LodModelIndex::fitStats() const
 
 std::optional<std::string> LodModelIndex::find(const std::string& fullModel, int level, const vfs::AssetSource& assets) const
 {
+	return findIn(byName_, fullModel, level, assets);
+}
+
+std::optional<std::string> LodModelIndex::findTree3d(const std::string& fullModel, const vfs::AssetSource& assets) const
+{
+	return findIn(tree3d_, fullModel, 0, assets);  // plain sets: level 0 picks them
+}
+
+std::optional<std::string> LodModelIndex::findIn(const std::unordered_map<std::string, Entry>& map, const std::string& fullModel, int level, const vfs::AssetSource& assets) const
+{
 	if (fullModel.empty())
 		return std::nullopt;
-	auto it = byName_.find(stemOf(fullModel));
-	if (it == byName_.end())
+	auto it = map.find(stemOf(fullModel));
+	if (it == map.end())
 		return std::nullopt;
 	if (!it->second.crc.empty())
 		for (uint32_t crc : copyCrcs(meshesPathOf(fullModel), assets))
