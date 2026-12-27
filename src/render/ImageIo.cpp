@@ -97,8 +97,10 @@ namespace {
 			filter |= TEX_FILTER_SRGB;
 		ScratchImage mips;
 		check(GenerateMipMaps(view(img), filter, 0, mips), "GenerateMipMaps");
-		if (coverageAlphaRef > 0)
+		if (coverageAlphaRef > 0 && options.coverageRegions.empty())
 			scaleAlphaForCoverage(mips.GetImages(), mips.GetImageCount(), coverageAlphaRef);
+		else if (coverageAlphaRef > 0)
+			scaleAlphaForCoverage(mips.GetImages(), mips.GetImageCount(), coverageAlphaRef, options.coverageRegions);
 		if (format == DdsFormat::RGBA8)
 			return mips;
 		ScratchImage out;

@@ -43,7 +43,7 @@ struct Args {
 	bool terrainLod = true;   // occlusion: cells without LAND take the installed terrain LOD's heights (0: their water)
 	fs::path terrainLodSkip;  // occlusion: a folder those tiles are read without (another generator's terrain LOD)
 	fs::path objects;         // occlusion: an output folder whose finest meshes\terrain\<world>\objects .bto give object LOD heights
-	int views = 0, size = 0;  // bake: side views (0: the world build's), tree view size (0: the command's default)
+	int views = 0, size = 0;  // bake: near leaf cards (0: the world build's), tree view size (0: the command's default)
 	bool trees = true;        // chunk: tree billboards
 	bool impostors = false;   // chunk: octahedral impostor trees instead of billboards (drawn by our CS fork only)
 	fs::path out, report, png;
@@ -115,6 +115,7 @@ int nifdump(const Args& a);
 int topng(const Args& a);
 int nifmesh(const Args& a);
 int bake(const Args& a);
+int treecheck(const Args& a);
 int impostor(const Args& a);
 int chunk(const Args& a);
 int rules(const Args& a);

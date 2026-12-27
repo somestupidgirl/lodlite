@@ -1001,12 +1001,12 @@ WorldLodStats buildWorldLod(const WorldLodInputs& in, const WorldLodConfig& cfg,
 			childShapes = childWorldGeometry(shapes, st, world, *parentStandIns);
 		j.result.trees = false;
 		if (atlas && in.impostors) {
-			const auto bbDetail = j.key.level == 4 ? BillboardDetail::Relief : BillboardDetail::Flat;
-			j.trees = appendBillboards(shapes, st.trees, *in.impostors, *atlas, style, cfg.treeRules, bbDetail).trees;
+			const TreeDetail detail = j.key.level == 4 ? TreeDetail::Near : TreeDetail::Far;
+			j.trees = appendBillboards(shapes, st.trees, *in.impostors, *atlas, style, cfg.treeRules, detail).trees;
 			size_t standInTrees = 0;
 			if (standIns)
 				standInTrees = appendBillboards(childShapes, childWorldTrees(st, world, *parentStandIns), *in.impostors, *atlas, style, cfg.treeRules,
-					BillboardDetail::Relief).trees;
+					TreeDetail::Near).trees;
 			j.result.trees = j.trees + standInTrees > 0;
 		}
 		if (standIns)

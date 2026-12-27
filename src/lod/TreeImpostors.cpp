@@ -10,26 +10,25 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <format>
 #include <fstream>
-#include <numbers>
 
 namespace lodlite::lod {
 
 namespace {
 	// Bump when the baked images change meaning (shader, resolve, layout): old cache files
 	// then no longer match any key.
-	constexpr uint64_t kBakeVersion = 7;  // 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
+	constexpr uint64_t kBakeVersion = 8;  // 8: billboard cloud (each leaf on one card), near and far sets, coverage-preserving cut; 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
 	constexpr uint32_t kMagic = 0x4C4C5449;  // "ITLL"
 
-	std::array<uint64_t, 14> bakeValues(const TreeBakeConfig& c)
+	std::vector<uint64_t> bakeValues(const TreeBakeConfig& c)
 	{
 		const auto& im = c.image;
-		return {kBakeVersion, uint64_t(c.views.sides), uint64_t(c.views.top), uint64_t(im.maxSize), uint64_t(im.supersample), uint64_t(im.padding),
-			uint64_t(im.dilatePasses), uint64_t(im.greenUp), uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.coverageThreshold * 1000),
-			uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.lightAmbient * 1000), uint64_t(im.lightDirect * 1000)};
+		return {kBakeVersion, uint64_t(c.nearCards.leafCards), uint64_t(c.nearCards.woodCards), uint64_t(c.farCards.leafCards), uint64_t(c.farCards.woodCards),
+			uint64_t(c.farResolution * 1000), uint64_t(im.maxSize), uint64_t(im.supersample), uint64_t(im.padding), uint64_t(im.dilatePasses), uint64_t(im.greenUp),
+			uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.lightAmbient * 1000),
+			uint64_t(im.lightDirect * 1000)};
 	}
 
 	std::filesystem::path memoPath(const std::filesystem::path& dir) { return dir / "textures.memo"; }
@@ -78,16 +77,19 @@ namespace {
 		Writer w;
 		w.put(kMagic);
 		w.put(t.key);
-		w.put(t.topHeight);
-		w.put(static_cast<uint32_t>(t.views.size()));
-		for (auto& v : t.views) {
+		w.put(t.bottom);
+		w.put(t.top);
+		w.put(t.nearCount);
+		w.put(static_cast<uint32_t>(t.cards.size()));
+		for (auto& card : t.cards) {
+			const render::BakedView& v = card.image;
+			w.put(card.offset);
 			w.put(v.view);
 			w.put(v.rect);
 			w.put(v.color.width);
 			w.put(v.color.height);
 			w.bytes(v.color.rgba.data(), v.color.rgba.size());
 			w.bytes(v.normal.rgba.data(), v.normal.rgba.size());
-			w.bytes(v.depth.data.data(), v.depth.data.size() * sizeof(float));
 		}
 		uLongf n = compressBound(static_cast<uLong>(w.b.size()));
 		std::vector<uint8_t> z(n + 8);
@@ -112,10 +114,14 @@ namespace {
 		Reader r{b};
 		if (r.get<uint32_t>() != kMagic || r.get<uint64_t>() != t.key)
 			return false;
-		t.topHeight = r.get<float>();
+		t.bottom = r.get<float>();
+		t.top = r.get<float>();
+		t.nearCount = r.get<uint32_t>();
 		const uint32_t count = r.get<uint32_t>();
 		for (uint32_t i = 0; i < count && r.ok; ++i) {
-			render::BakedView v;
+			TreeCard card;
+			card.offset = r.get<float>();
+			render::BakedView& v = card.image;
 			v.view = r.get<render::View>();
 			v.rect = r.get<render::ViewRect>();
 			const uint32_t w = r.get<uint32_t>(), h = r.get<uint32_t>();
@@ -123,39 +129,52 @@ namespace {
 				return false;
 			v.color = render::Image(w, h);
 			v.normal = render::Image(w, h);
-			v.depth = {w, h, std::vector<float>(size_t(w) * h)};
 			r.read(v.color.rgba.data(), v.color.rgba.size());
 			r.read(v.normal.rgba.data(), v.normal.rgba.size());
-			r.read(v.depth.data.data(), v.depth.data.size() * sizeof(float));
-			t.views.push_back(std::move(v));
+			t.cards.push_back(std::move(card));
 		}
-		return r.ok && r.at == b.size();
+		return r.ok && r.at == b.size() && !t.cards.empty() && t.nearCount <= t.cards.size();
 	}
 
-	// Height of the horizontal plane: median depth of covered pixels seen from above.
-	float medianTopHeight(const render::BakedView& top)
-	{
-		std::vector<float> d;
-		for (size_t i = 0; i < top.depth.data.size(); ++i)
-			if (top.color.rgba[i * 4 + 3] >= 128)
-				d.push_back(top.depth.data[i]);
-		if (d.empty())
-			return 0;
-		std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
-		return -d[d.size() / 2];  // camera looks along -Z: depth = -z
-	}
 }
 
-std::vector<render::View> treeViews(const TreeViewSet& set)
+void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vector<nif::Mesh>& meshes, const TreeBakeConfig& cfg)
 {
-	std::vector<render::View> v;
-	for (int k = 0; k < set.sides; ++k) {
-		const float a = static_cast<float>(k * std::numbers::pi / set.sides);
-		v.push_back({{-std::sin(a), std::cos(a), 0}, {0, 0, 1}});
-	}
-	if (set.top)
-		v.push_back({{0, 0, -1}, {0, 1, 0}});
-	return v;
+	std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+	for (auto& m : meshes)
+		for (auto& t : m.triangles)
+			for (uint32_t i : t)
+				for (int c = 0; c < 3; ++c)
+					lo[c] = std::min(lo[c], m.positions[i][c]), hi[c] = std::max(hi[c], m.positions[i][c]);
+	tree.cards.clear();
+	tree.nearCount = 0;
+	const float size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+	if (size <= 0)
+		return;
+	tree.bottom = lo[2], tree.top = hi[2];
+
+	auto addSet = [&](const TreeCloudSettings& set, float resolution) {
+		const auto cloud = treeCloud(meshes, set);
+		std::vector<render::PartView> parts;
+		for (auto& c : cloud)
+			parts.push_back(c.part);
+		render::BakeSettings image = cfg.image;
+		image.pixelsPerUnit = (cfg.image.maxSize - 2.0f * cfg.image.padding) * resolution / size;
+		auto baked = baker.bakeParts(meshes, parts, image);
+		for (size_t i = 0; i < baked.size(); ++i) {
+			const auto& rgba = baked[i].color.rgba;
+			bool drawn = false;
+			for (size_t p = 3; p < rgba.size() && !drawn; p += 4)
+				drawn = rgba[p] != 0;
+			if (!drawn)
+				continue;
+			baked[i].depth = {};
+			tree.cards.push_back({std::move(baked[i]), cloud[i].offset});
+		}
+	};
+	addSet(cfg.nearCards, 1);
+	tree.nearCount = static_cast<uint32_t>(tree.cards.size());
+	addSet(cfg.farCards, cfg.farResolution);
 }
 
 TreeImpostorCache::TreeImpostorCache(const vfs::AssetSource& assets, render::Gpu& gpu, std::filesystem::path dir, TreeBakeConfig cfg, const PbrPatcher* pbr) :
@@ -265,12 +284,11 @@ const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 	auto t = std::make_unique<TreeImpostor>();
 	t->model = path;
 	t->key = key.h;
-	t->set = cfg_.views;
 	t->deps = std::move(deps);
 	const auto file = dir_ / std::format("{:016x}.bin", key.h);
 	std::error_code ec;
 	if (std::filesystem::is_regular_file(file, ec)) {
-		if (deserialize(readFile(file), *t) && t->views.size() == treeViews(cfg_.views).size()) {
+		if (deserialize(readFile(file), *t)) {
 			t->deps = [&] {
 				// deserialize overwrites fields it serializes; keep deps populated from current NIF.
 				std::vector<std::string> d;
@@ -293,19 +311,17 @@ const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 			slot = std::move(t);
 			return slot.get();
 		}
-		t->views.clear();
+		t->cards.clear();
 	}
 
 	const auto t0 = std::chrono::steady_clock::now();
-	t->views = baker_->bake(*meshes, treeViews(cfg_.views), cfg_.image);
+	bakeTreeCards(*t, *baker_, *meshes, cfg_);
 	stats_.bakeSeconds += secondsSince(t0);
-	if (t->views.empty()) {
+	if (t->cards.empty()) {
 		++stats_.failed;
 		stats_.failedModels.push_back(path);
 		return nullptr;
 	}
-	if (cfg_.views.top)
-		t->topHeight = medianTopHeight(t->views.back());
 	++stats_.baked;
 	if (auto z = serialize(*t); !z.empty())
 		tryReplaceFile(file, z);  // a cache: else baked again next run

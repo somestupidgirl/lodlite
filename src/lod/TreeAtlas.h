@@ -1,7 +1,8 @@
 #pragma once
-// One or more 4096x<=4096 texture pairs holding every view of a set of trees, for billboards
-// in object LOD. All views of a given tree live on the same page so each tree draws in one
-// treepassthru shape, without ever exceeding 4096px or downscaling views.
+// One or more 4096x<=4096 texture pairs holding every card of a set of trees, for billboards
+// in object LOD. All cards of a given tree live on the same page so each tree draws in one
+// treepassthru shape, without ever exceeding 4096px or downscaling cards.
+#include "ImageIo.h"
 #include "TreeImpostors.h"
 
 #include <cstdint>
@@ -31,16 +32,16 @@ class TreeAtlas {
 public:
 	static constexpr uint32_t kDefaultPageSize = 4096;
 
-	// Shelf-packs every view of 'trees' into one or more pages up to pageWidth x pageMaxHeight,
-	// keeping all views of each tree on the same page and rounding each page's height up to a
+	// Shelf-packs every card of 'trees' into one or more pages up to pageWidth x pageMaxHeight,
+	// keeping all cards of each tree on the same page and rounding each page's height up to a
 	// power of two. Never forces an 8K single texture or downscales trees just to fit one page.
 	static TreeAtlas pack(const std::vector<const TreeImpostor*>& trees, uint32_t pageWidth = kDefaultPageSize, uint32_t pageMaxHeight = kDefaultPageSize);
 
-	// Page index holding 'tree' (all of its views share this page); nullopt if not packed.
+	// Page index holding 'tree' (all of its cards share this page); nullopt if not packed.
 	std::optional<uint32_t> page(const TreeImpostor& tree) const;
 
-	// UV rectangle of one view on its page; nullptr when the tree is not in the atlas.
-	const AtlasRect* rect(const TreeImpostor& tree, size_t view) const;
+	// UV rectangle of one card on its page; nullptr when the tree is not in the atlas.
+	const AtlasRect* rect(const TreeImpostor& tree, size_t card) const;
 
 	uint32_t pageCount() const { return static_cast<uint32_t>(pages_.size()); }
 	uint32_t width(uint32_t page = 0) const { return page < pages_.size() ? pages_[page].color.width : 0; }
@@ -53,6 +54,7 @@ public:
 private:
 	struct Page {
 		render::Image color, normal;
+		std::vector<render::CoverageRegion> cards;  // each keeps its own coverage in the mips
 	};
 	struct Entry {
 		uint32_t page = 0;

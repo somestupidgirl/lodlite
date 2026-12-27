@@ -44,8 +44,8 @@ int sizes(const Args& a)
 		float s = 0;
 		if (o->kind == K::Built)
 			s = meshes.size(o->model) * cr.ref->scale;
-		else if (auto* imp = cache.get(o->base->model); imp && !imp->views.empty())
-			s = imp->views[0].rect.top * cr.ref->scale;
+		else if (auto* imp = cache.get(o->base->model))
+			s = imp->top * cr.ref->scale;
 		auto& r = rows[o->base->editorId];
 		r.kind = o->kind == K::Built ? "built" : "tree";
 		r.model = o->kind == K::Built ? o->model : o->base->model;

@@ -223,8 +223,8 @@ int chunk(const Args& a)
 		lod::BillboardStyle style;
 		style.diffuse = atlasPath;
 		style.normal = lod::treeAtlasPagePath(atlasPath, 0, true);
-		const auto bbDetail = a.level == 4 ? lod::BillboardDetail::Relief : lod::BillboardDetail::Flat;
-		const auto bs = lod::appendBillboards(shapes, st.trees, cache, *treeAtlas, style, rules, bbDetail);
+		const auto detail = a.level == 4 ? lod::TreeDetail::Near : lod::TreeDetail::Far;
+		const auto bs = lod::appendBillboards(shapes, st.trees, cache, *treeAtlas, style, rules, detail);
 		std::println("tree billboards: {} trees from {} models, {} tris ({} quad-eq); {} below {:.0f} units, {} without impostor; atlas {} page(s) ({}x{})",
 			bs.trees, used.size(), bs.triangles, bs.quads, bs.small, rules.minHeight, bs.skipped, treeAtlas->pageCount(), treeAtlas->width(), treeAtlas->height());
 	}

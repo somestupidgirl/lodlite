@@ -60,12 +60,25 @@ struct BakeSettings {
 	// lights tree cards with an up normal, so the shape of the crown must be in the image):
 	// rgb *= lightAmbient + lightDirect * max(0, normal . up). 1 / 0: unlit.
 	float lightAmbient = 1, lightDirect = 0;
+	// > 0: image pixels per model unit; maxSize is then not used. Parts of one model baked in
+	// several views keep one density this way.
+	float pixelsPerUnit = 0;
 	// Fixed box {min, max} the views cover instead of the meshes' own bounds: renders of
 	// different meshes with the same box line up pixel for pixel.
 	std::optional<std::array<Vec3, 2>> bounds;
 	// Sphere {centre xyz, radius}: every view covers the same square around the centre (wins
 	// over bounds). Impostor frames: one size, the centre in the middle of each.
 	std::optional<std::array<float, 4>> sphere;
+};
+
+// A view that draws only part of the model: the image covers those triangles, while crown shading
+// and crown normals still come from the whole model.
+struct PartView {
+	View view;
+	std::vector<std::vector<uint32_t>> triangles;  // per mesh, indices into Mesh::triangles; empty: the whole model
+	// > 0: instead of BakeSettings::coverageThreshold, the cut that leaves as many covered pixels as
+	// the part's exact coverage times this. Thin leaves neither vanish nor swell. Always full alpha.
+	float coverageGain = 0;
 };
 
 // Data-relative path ("textures\\x.dds") -> file bytes.
@@ -80,6 +93,8 @@ public:
 
 	// One image set per view; pixel density is shared by all views of the model.
 	std::vector<BakedView> bake(const std::vector<nif::Mesh>& meshes, const std::vector<View>& views, const BakeSettings& settings);
+	// The same for parts of the model. A part that draws nothing gives an image with no coverage.
+	std::vector<BakedView> bakeParts(const std::vector<nif::Mesh>& meshes, const std::vector<PartView>& parts, const BakeSettings& settings);
 
 	// Texture paths that could not be read or decoded so far (reported, drawn white / flat).
 	const std::vector<std::string>& missingTextures() const;

@@ -15,7 +15,7 @@
 
 namespace lodlite::cli {
 
-// Renders one tree model from the tree view set; writes PNG strips and a BC7 DDS.
+// Bakes one tree model's cards; writes PNG strips and a BC7 DDS.
 int bake(const Args& a)
 {
 	auto mo2 = openInputs(a);
@@ -43,22 +43,20 @@ int bake(const Args& a)
 	auto gpu = render::Gpu::create();
 	std::println("GPU: {}", gpu->adapterName());
 	render::ViewBaker baker(*gpu, [&](const std::string& p) { return assets.read(p); });
-	lod::TreeViewSet viewSet = lod::TreeBakeConfig{}.views;  // as the world build bakes trees
+	lod::TreeBakeConfig cfg = treeBakeConfig(a);  // as the world build bakes trees
 	if (a.views > 0)
-		viewSet.sides = a.views;
-	const auto views = lod::treeViews(viewSet);
-	render::BakeSettings bs = lod::TreeBakeConfig{}.image;  // as the world build bakes trees
-	if (a.size)
-		bs.maxSize = static_cast<uint32_t>(a.size);
+		cfg.nearCards.leafCards = a.views;
 	const auto t0 = std::chrono::steady_clock::now();
-	const auto baked = baker.bake(*meshes, views, bs);
-	std::println("baked {} views in {:.2f} s", baked.size(), secondsSince(t0));
+	lod::TreeImpostor tree;
+	lod::bakeTreeCards(tree, baker, *meshes, cfg);
+	std::println("baked {} near + {} far cards in {:.2f} s", tree.nearCount, tree.cards.size() - tree.nearCount, secondsSince(t0));
 	for (auto& t : baker.missingTextures())
 		std::println("  missing texture {}", t);
 	std::vector<const render::Image*> colors, normals;
-	for (auto& b : baked) {
-		std::println("  view dir=({:.2f},{:.2f},{:.2f}) {}x{} rect x[{:.0f},{:.0f}] y[{:.0f},{:.0f}] depth[{:.0f},{:.0f}]", b.view.dir[0], b.view.dir[1],
-			b.view.dir[2], b.color.width, b.color.height, b.rect.left, b.rect.right, b.rect.bottom, b.rect.top, b.rect.zNear, b.rect.zFar);
+	for (auto& card : tree.cards) {
+		const auto& b = card.image;
+		std::println("  view dir=({:.2f},{:.2f},{:.2f}) {}x{} rect x[{:.0f},{:.0f}] y[{:.0f},{:.0f}] offset {:.0f}", b.view.dir[0], b.view.dir[1],
+			b.view.dir[2], b.color.width, b.color.height, b.rect.left, b.rect.right, b.rect.bottom, b.rect.top, card.offset);
 		colors.push_back(&b.color);
 		normals.push_back(&b.normal);
 	}

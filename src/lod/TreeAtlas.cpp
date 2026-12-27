@@ -13,6 +13,10 @@
 namespace lodlite::lod {
 
 namespace {
+	// Cards sit on this grid, so down to the mip where it is one pixel no pixel holds two cards.
+	constexpr uint32_t kCell = 16;
+	uint32_t cell(uint32_t v) { return (v + kCell - 1) & ~(kCell - 1); }
+
 	// Box-downscale an RGBA image (only used if a single view exceeds pageWidth or pageMaxHeight).
 	render::Image resizeView(const render::Image& src, uint32_t nw, uint32_t nh, bool isNormal)
 	{
@@ -120,13 +124,13 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 	std::vector<TreeGroup> groups;
 	groups.reserve(trees.size());
 	for (const TreeImpostor* t : trees) {
-		if (!t || t->views.empty())
+		if (!t || t->cards.empty())
 			continue;
 		TreeGroup g{t, 0, {}};
-		g.views.reserve(t->views.size());
-		for (size_t vi = 0; vi < t->views.size(); ++vi) {
-			uint32_t w = std::max(4u, t->views[vi].color.width);
-			uint32_t h = std::max(4u, t->views[vi].color.height);
+		g.views.reserve(t->cards.size());
+		for (size_t vi = 0; vi < t->cards.size(); ++vi) {
+			uint32_t w = std::max(4u, t->cards[vi].image.color.width);
+			uint32_t h = std::max(4u, t->cards[vi].image.color.height);
 			if (w > pageWidth || h > pageMaxHeight) {
 				const float s = std::min(static_cast<float>(pageWidth) / w, static_cast<float>(pageMaxHeight) / h);
 				w = std::clamp((static_cast<uint32_t>(std::floor(w * s)) & ~3u), 4u, pageWidth);
@@ -135,8 +139,7 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 			g.maxH = std::max(g.maxH, h);
 			g.views.push_back({vi, w, h});
 		}
-		// Tallest views first within each tree so side views pack cleanly onto tall shelves and
-		// shorter crown-cap views pack tightly onto dedicated shorter shelves.
+		// Tallest cards first within each tree, so they share shelves of their height.
 		std::ranges::stable_sort(g.views, [](const ViewItem& a, const ViewItem& b) { return a.h > b.h; });
 		groups.push_back(std::move(g));
 	}
@@ -165,14 +168,14 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 		std::vector<Placed> placed;
 		placed.reserve(g.views.size());
 		for (const auto& v : g.views) {
-			// Best-fit existing shelf whose height matches closely (prevents short crown caps from
-			// wasting half the height of a 384px side-view shelf).
+			// Best-fit existing shelf whose height matches closely (a small card must not
+			// waste half the height of a tall shelf).
 			size_t bestShelf = SIZE_MAX;
 			uint32_t bestWaste = UINT32_MAX;
 			for (size_t si = 0; si < shelves.size(); ++si) {
 				const auto& sh = shelves[si];
-				if (sh.h >= v.h && sh.x + v.w <= pageWidth) {
-					const uint32_t waste = sh.h - v.h;
+				if (sh.h >= cell(v.h) && sh.x + cell(v.w) <= pageWidth) {
+					const uint32_t waste = sh.h - cell(v.h);
 					if (waste <= v.h / 2 && waste < bestWaste) {
 						bestWaste = waste;
 						bestShelf = si;
@@ -182,17 +185,17 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 			if (bestShelf != SIZE_MAX) {
 				auto& sh = shelves[bestShelf];
 				placed.push_back({g.tree, v.view, v.w, v.h, sh.x, sh.y});
-				sh.x += v.w;
-			} else if (usedY + v.h <= pageMaxHeight) {
-				shelves.push_back({usedY, v.h, v.w});
+				sh.x += cell(v.w);
+			} else if (usedY + cell(v.h) <= pageMaxHeight) {
+				shelves.push_back({usedY, cell(v.h), cell(v.w)});
 				placed.push_back({g.tree, v.view, v.w, v.h, 0, usedY});
-				usedY += v.h;
+				usedY += cell(v.h);
 			} else {
 				// Last-resort: accept any existing shelf with enough room regardless of height waste.
 				for (size_t si = 0; si < shelves.size(); ++si) {
 					const auto& sh = shelves[si];
-					if (sh.h >= v.h && sh.x + v.w <= pageWidth) {
-						const uint32_t waste = sh.h - v.h;
+					if (sh.h >= cell(v.h) && sh.x + cell(v.w) <= pageWidth) {
+						const uint32_t waste = sh.h - cell(v.h);
 						if (waste < bestWaste) {
 							bestWaste = waste;
 							bestShelf = si;
@@ -203,7 +206,7 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 					return false;
 				auto& sh = shelves[bestShelf];
 				placed.push_back({g.tree, v.view, v.w, v.h, sh.x, sh.y});
-				sh.x += v.w;
+				sh.x += cell(v.w);
 			}
 		}
 		plan.shelves = std::move(shelves);
@@ -242,7 +245,7 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 			page.normal.rgba[i + 3] = 255;
 		}
 		for (const auto& it : plan.items) {
-			const auto& v = it.tree->views[it.view];
+			const auto& v = it.tree->cards[it.view].image;
 			const bool resized = it.w != v.color.width || it.h != v.color.height;
 			if (!resized) {
 				for (uint32_t row = 0; row < it.h; ++row) {
@@ -264,9 +267,10 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 					std::copy_n(rn.at(0, row), size_t(it.w) * 4, page.normal.at(it.x, it.y + row));
 				}
 			}
+			page.cards.push_back({it.x, it.y, cell(it.w), cell(it.h)});
 			auto& entry = atlas.entries_[it.tree];
 			entry.page = pi;
-			entry.rects.resize(it.tree->views.size());
+			entry.rects.resize(it.tree->cards.size());
 			entry.rects[it.view] = {float(it.x) / pageWidth, float(it.y) / height, float(it.x + it.w) / pageWidth, float(it.y + it.h) / height};
 		}
 	}
@@ -289,7 +293,7 @@ void TreeAtlas::write(const std::filesystem::path& ddsFile, render::Gpu* gpu) co
 {
 	const std::string base = pathU8(ddsFile);
 	for (uint32_t pi = 0; pi < static_cast<uint32_t>(pages_.size()); ++pi) {
-		render::saveDds(pages_[pi].color, u8path(treeAtlasPagePath(base, pi, false)), {render::DdsFormat::BC7, 0.5f, true}, gpu);
+		render::saveDds(pages_[pi].color, u8path(treeAtlasPagePath(base, pi, false)), {render::DdsFormat::BC7, 0.5f, true, pages_[pi].cards}, gpu);
 		render::saveDds(pages_[pi].normal, u8path(treeAtlasPagePath(base, pi, true)), {render::DdsFormat::BC7}, gpu);
 	}
 	// Remove stale higher-numbered page files left over when a modlist shrinks to fewer pages.

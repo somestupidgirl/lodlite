@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LodLite VERSION 0.7.7 LANGUAGES CXX)
+project(LodLite VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,7 +56,7 @@ add_library(xatlas STATIC third_party/xatlas/xatlas.cpp)
 target_include_directories(xatlas PUBLIC third_party/xatlas)
 
 # LOD builders: world model + NIF data -> engine LOD files.
-add_library(lodlite_lod STATIC src/lod/AutoLod.cpp src/lod/MeshSimplify.cpp src/lod/ObjectChunk.cpp src/lod/LodModels.cpp src/lod/ModelShapes.cpp src/lod/TreeBillboards.cpp
+add_library(lodlite_lod STATIC src/lod/AutoLod.cpp src/lod/MeshSimplify.cpp src/lod/ObjectChunk.cpp src/lod/LodModels.cpp src/lod/ModelShapes.cpp src/lod/TreeBillboards.cpp src/lod/TreeCloud.cpp
 	src/lod/TreeImpostors.cpp src/lod/Impostors.cpp src/lod/ImpostorLod.cpp src/lod/TreeAtlas.cpp src/lod/WorldLod.cpp src/lod/PluginKey.cpp src/lod/LodAudit.cpp src/lod/OracleDiff.cpp src/lod/LodCompare.cpp src/lod/LodMaterials.cpp src/lod/StandIns.cpp src/lod/MidRing.cpp src/lod/DynamicLod.cpp src/lod/BosSwaps.cpp src/lod/LodCover.cpp src/lod/TexGenRules.cpp src/lod/TexGenDerive.cpp
 	src/lod/TexGenDerivedRules.cpp src/lod/TexGenTextures.cpp src/lod/ObjectAtlas.cpp src/lod/WorldSelection.cpp src/lod/LodSettings.cpp src/lod/OcclusionTree.cpp src/lod/OcclusionCompute.cpp src/lod/OcclusionFile.cpp src/lod/PbrPatcher.cpp
 	src/lod/LodOutput.cpp src/lod/OutputStats.cpp src/lod/TerrainTile.cpp src/lod/TerrainMaterial.cpp src/lod/TerrainBake.cpp src/lod/TerrainLod.cpp)
@@ -67,6 +67,7 @@ target_link_libraries(lodlite_lod PUBLIC lodlite_core lodlite_nif lodlite_render
 add_executable(lodlite_cli
 	src/cli/Audit.cpp
 	src/cli/Bake.cpp
+	src/cli/TreeCheck.cpp
 	src/cli/Impostor.cpp
 	src/cli/Chunk.cpp
 	src/cli/Cli.cpp
