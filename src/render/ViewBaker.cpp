@@ -176,6 +176,34 @@ PSOut ps(PSIn i) {
 		return code;
 	}
 
+	// Covered samples a pixel needs so that the covered pixels add up to the exact coverage of a
+	// supersampled w x h image times 'gain'.
+	uint32_t coverageCut(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, uint32_t ss, float gain)
+	{
+		std::vector<size_t> pixels(size_t(ss) * ss + 1);  // by covered samples
+		for (uint32_t y = 0; y < h; ++y)
+			for (uint32_t x = 0; x < w; ++x) {
+				uint32_t n = 0;
+				for (uint32_t sy = 0; sy < ss; ++sy)
+					for (uint32_t sx = 0; sx < ss; ++sx)
+						n += rgba[(size_t(y * ss + sy) * w * ss + x * ss + sx) * 4 + 3] != 0;
+				++pixels[n];
+			}
+		double target = 0;
+		for (size_t n = 1; n < pixels.size(); ++n)
+			target += double(n) * pixels[n] / (ss * ss);
+		target *= gain;
+		size_t covered = 0;
+		uint32_t best = ss * ss;
+		double bestError = 1e300;
+		for (uint32_t n = ss * ss; n > 0; --n) {
+			covered += pixels[n];
+			if (const double error = std::abs(double(covered) - target); error < bestError)
+				bestError = error, best = n;
+		}
+		return best;
+	}
+
 	struct Target {
 		ComPtr<ID3D11Texture2D> tex, staging;
 		ComPtr<ID3D11RenderTargetView> rtv;
@@ -331,17 +359,37 @@ const std::vector<std::string>& ViewBaker::missingTextures() const { return s_->
 
 std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, const std::vector<View>& views, const BakeSettings& cfg)
 {
+	std::vector<PartView> parts;
+	for (auto& v : views)
+		parts.push_back({v, {}, 0});
+	return bakeParts(meshes, parts, cfg);
+}
+
+std::vector<BakedView> ViewBaker::bakeParts(const std::vector<nif::Mesh>& meshes, const std::vector<PartView>& parts, const BakeSettings& cfg)
+{
 	auto& g = s_->g;
 	auto* ctx = g.context.Get();
 
 	// Geometry, uploaded once for all views.
 	struct Draw {
-		ComPtr<ID3D11Buffer> vb, ib;
+		size_t mesh;
+		ComPtr<ID3D11Buffer> vb, ib;  // ib: every triangle; null when each part brings its own
 		UINT indices;
 		MatCB mat;
 		ID3D11ShaderResourceView* diffuse;
 		ID3D11ShaderResourceView* normal;
 	};
+	auto indexBuffer = [&](const std::array<uint32_t, 3>* triangles, size_t count) {
+		D3D11_BUFFER_DESC bd{};
+		bd.Usage = D3D11_USAGE_IMMUTABLE;
+		bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+		bd.ByteWidth = static_cast<UINT>(count * 12);
+		D3D11_SUBRESOURCE_DATA init{triangles};
+		ComPtr<ID3D11Buffer> ib;
+		check(g.device->CreateBuffer(&bd, &init, &ib), "CreateBuffer (indices)");
+		return ib;
+	};
+	const bool wholeModel = std::ranges::any_of(parts, [](const PartView& p) { return p.triangles.empty(); });
 	std::vector<Draw> draws;
 	const CrownInfo crown = crownBounds(meshes);
 	const auto shades = crownShade(meshes, cfg.crownOcclusion);
@@ -365,16 +413,15 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 			v.shade = shades[mi][i];
 		}
 		Draw d{};
+		d.mesh = mi;
 		D3D11_BUFFER_DESC bd{};
 		bd.Usage = D3D11_USAGE_IMMUTABLE;
 		bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
 		bd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(Vertex));
 		D3D11_SUBRESOURCE_DATA init{verts.data()};
 		check(g.device->CreateBuffer(&bd, &init, &d.vb), "CreateBuffer (vertices)");
-		bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-		bd.ByteWidth = static_cast<UINT>(m.triangles.size() * 12);
-		init.pSysMem = m.triangles.data();
-		check(g.device->CreateBuffer(&bd, &init, &d.ib), "CreateBuffer (indices)");
+		if (wholeModel)
+			d.ib = indexBuffer(m.triangles.data(), m.triangles.size());
 		d.indices = static_cast<UINT>(m.triangles.size() * 3);
 
 		const bool alphaTest = mt.hasAlpha && (mt.alphaFlags & 0x200);
@@ -401,7 +448,8 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 	// multiples of 4 (block compression).
 	std::vector<ViewRect> rects;
 	float maxExtent = 0;
-	for (auto& v : views) {
+	for (auto& part : parts) {
+		const View& v = part.view;
 		const Vec3 r = v.right();
 		ViewRect rc{1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f};
 		auto add = [&](const Vec3& p) {
@@ -419,6 +467,13 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 			const auto& b = *cfg.bounds;
 			for (int c = 0; c < 8; ++c)
 				add({b[c & 1][0], b[(c >> 1) & 1][1], b[(c >> 2) & 1][2]});
+		} else if (!part.triangles.empty()) {
+			for (size_t mi = 0; mi < part.triangles.size(); ++mi)
+				for (uint32_t t : part.triangles[mi])
+					for (uint32_t i : meshes[mi].triangles[t])
+						add(meshes[mi].positions[i]);
+			if (rc.left > rc.right)
+				rc = {};
 		} else
 			for (auto& m : meshes)
 				for (auto& p : m.positions)
@@ -428,11 +483,12 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 	}
 	if (maxExtent <= 0)
 		return {};
-	const float density = (cfg.maxSize - 2.0f * cfg.padding) / maxExtent;  // pixels per unit
+	const float density = cfg.pixelsPerUnit > 0 ? cfg.pixelsPerUnit : (cfg.maxSize - 2.0f * cfg.padding) / maxExtent;
 
 	std::vector<BakedView> out;
-	for (size_t vi = 0; vi < views.size(); ++vi) {
-		const View& v = views[vi];
+	for (size_t vi = 0; vi < parts.size(); ++vi) {
+		const PartView& part = parts[vi];
+		const View& v = part.view;
 		ViewRect rc = rects[vi];
 		auto fit = [&](float& lo, float& hi) {
 			const uint32_t px = (static_cast<uint32_t>(std::ceil((hi - lo) * density)) + 2 * cfg.padding + 3) & ~3u;
@@ -487,13 +543,27 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 			{crown.centre[0], crown.centre[1], crown.centre[2], 0}, {crown.radius[0], crown.radius[1], crown.radius[2], 0}};
 		ctx->UpdateSubresource(s_->viewCb.Get(), 0, nullptr, &vc, 0, 0);
 		for (auto& d : draws) {
+			ID3D11Buffer* ib = d.ib.Get();
+			UINT indices = d.indices;
+			ComPtr<ID3D11Buffer> partIb;
+			if (!part.triangles.empty()) {
+				if (d.mesh >= part.triangles.size() || part.triangles[d.mesh].empty())
+					continue;
+				std::vector<std::array<uint32_t, 3>> tris;
+				tris.reserve(part.triangles[d.mesh].size());
+				for (uint32_t t : part.triangles[d.mesh])
+					tris.push_back(meshes[d.mesh].triangles[t]);
+				partIb = indexBuffer(tris.data(), tris.size());
+				ib = partIb.Get();
+				indices = static_cast<UINT>(tris.size() * 3);
+			}
 			ctx->UpdateSubresource(s_->matCb.Get(), 0, nullptr, &d.mat, 0, 0);
 			ID3D11ShaderResourceView* srvs[] = {d.diffuse ? d.diffuse : s_->white.Get(), d.normal ? d.normal : s_->flat.Get()};
 			ctx->PSSetShaderResources(0, 2, srvs);
 			const UINT stride = sizeof(Vertex), offset = 0;
 			ctx->IASetVertexBuffers(0, 1, d.vb.GetAddressOf(), &stride, &offset);
-			ctx->IASetIndexBuffer(d.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
-			ctx->DrawIndexed(d.indices, 0, 0);
+			ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0);
+			ctx->DrawIndexed(indices, 0, 0);
 		}
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
@@ -505,6 +575,8 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 		// coverageThreshold); colour and normal averaged over covered samples only, depth = nearest.
 		BakedView bv{v, rc, Image(w, h), Image(w, h), FloatImage{w, h, std::vector<float>(size_t(w) * h, rc.zFar)}};
 		const uint32_t ss = cfg.supersample;
+		const bool hardCut = part.coverageGain > 0 || cfg.coverageThreshold > 0;
+		const float minSamples = part.coverageGain > 0 ? static_cast<float>(coverageCut(c8, w, h, ss, part.coverageGain)) : cfg.coverageThreshold * (ss * ss);
 		for (uint32_t y = 0; y < h; ++y)
 			for (uint32_t x = 0; x < w; ++x) {
 				float col[3]{}, nrm[3]{}, zmin = rc.zFar;
@@ -521,12 +593,12 @@ std::vector<BakedView> ViewBaker::bake(const std::vector<nif::Mesh>& meshes, con
 						}
 						zmin = std::min(zmin, z32[i]);
 					}
-				if (!n || (cfg.coverageThreshold > 0 && n < cfg.coverageThreshold * (ss * ss)))
+				if (!n || (hardCut && n < minSamples))
 					continue;
 				uint8_t* pc = bv.color.at(x, y);
 				uint8_t* pn = bv.normal.at(x, y);
 				const float len = std::max(std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]), 1e-6f);
-				const uint8_t a = cfg.coverageThreshold > 0 ? 255 : static_cast<uint8_t>((n * 255 + ss * ss / 2) / (ss * ss));
+				const uint8_t a = hardCut ? 255 : static_cast<uint8_t>((n * 255 + ss * ss / 2) / (ss * ss));
 				for (int c = 0; c < 3; ++c) {
 					pc[c] = static_cast<uint8_t>(col[c] / n + 0.5f);
 					pn[c] = static_cast<uint8_t>(std::clamp((nrm[c] / len) * 0.5f + 0.5f, 0.0f, 1.0f) * 255 + 0.5f);

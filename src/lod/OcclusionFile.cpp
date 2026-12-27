@@ -277,8 +277,8 @@ OcclusionFileStats writeWorldTvdt(const fs::path& out, const world::WorldModel& 
 		info.resolved = true;
 		if (base.kind == world::BaseKind::Tree) {
 			if (impostors && !base.model.empty()) {
-				if (const TreeImpostor* imp = impostors->find(base.model); imp && !imp->views.empty())
-					info.treeTop = std::max(0.0f, imp->views[0].rect.top);
+				if (const TreeImpostor* imp = impostors->find(base.model); imp)
+					info.treeTop = std::max(0.0f, imp->top);
 			}
 			return info;
 		}

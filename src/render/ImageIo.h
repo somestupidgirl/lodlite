@@ -1,5 +1,6 @@
 #pragma once
 // Image files: DDS for the game, PNG for inspection.
+#include "AlphaCoverage.h"
 #include "Image.h"
 #include "LinearImage.h"
 
@@ -25,6 +26,8 @@ struct DdsOptions {
 	// it. Averaged as stored, bright leaves and dark gaps blend darker and duller than the eye
 	// sees them. Off for data such as normal maps.
 	bool linearLightMips = false;
+	// With coverageAlphaRef: tiles that each keep their own coverage (empty: the image as one).
+	std::vector<CoverageRegion> coverageRegions = {};
 };
 
 // Full mip chain (box filter, or linear for sizes that are not powers of two). BC7 is
