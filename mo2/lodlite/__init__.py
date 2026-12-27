@@ -103,6 +103,11 @@ class Lodlite(mobase.IPluginTool):
                 True,
             ),
             mobase.PluginSetting(
+                "seasons",
+                "Build seasonal LOD for Seasons of Skyrim (WIN/SPR/SUM/AUT object and terrain LOD from its Data\\Seasons swap files) when po3_SeasonsOfSkyrim.dll is installed",
+                True,
+            ),
+            mobase.PluginSetting(
                 "map_lod32",
                 "Generate Object LOD 32 (.32.bto) for 3D world map mods (ACMOS / A Quality World Map / uLockedObjectMapLOD=32). Leave off for Flat World Map Framework (FWMF) / paper maps",
                 False,
@@ -296,6 +301,8 @@ class Lodlite(mobase.IPluginTool):
             pass
         if not self._bool_setting("terrain_vertex_colors", True):
             args += ["--terrain-vertex-colors", "0"]
+        if not self._bool_setting("seasons", True):
+            args += ["--seasons", "0"]
         if self._bool_setting("map_lod32", False):
             args += ["--map-lod32", "1"]
         exclude_worlds = str(self._setting("exclude_worlds") or "").strip()

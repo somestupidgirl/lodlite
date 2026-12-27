@@ -180,6 +180,22 @@ std::string Mo2Assets::origin(std::string_view dataPath) const
 	return {};
 }
 
+std::string Mo2Assets::fileName(std::string_view dataPath) const
+{
+	const std::string n = normalizePath(dataPath);
+	const std::string name = AssetSource::fileName(n);
+	if (const auto c = looseCopies(n); !c.empty()) {  // (an archive keeps lower-case names only)
+		std::error_code ec;
+		for (fs::directory_iterator it(fullPath(c.front()).parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+			std::string onDisk = fromU8(it->path().filename().u8string()), low = onDisk;
+			lowerFrom(low, 0);
+			if (low == name)
+				return onDisk;
+		}
+	}
+	return name;
+}
+
 uint64_t Mo2Assets::stamp(std::string_view dataPath) const
 {
 	const std::string n = normalizePath(dataPath);

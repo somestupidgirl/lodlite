@@ -2,6 +2,7 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "lod/Season.h"
 #include "util/Profile.h"
 
 #include <cctype>
@@ -11,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace lodlite::lod
 {
@@ -33,8 +35,8 @@ namespace lodlite::lod
 			return (std::uint64_t{ static_cast<std::uint32_t>(x) } << 32) | static_cast<std::uint32_t>(y);
 		}
 
-		// Cells with a stand-in per world (editor ID, lower case), read when the world's first
-		// cell loads. Main thread only (cell tasks).
+		// Cells with a stand-in per list (the world's editor ID, or "<world>.<SUFFIX>" in a season
+		// that has its own: SeasonalListName), read when its first cell loads. Main thread only (cell tasks).
 		class CellLists
 		{
 		public:
@@ -97,7 +99,28 @@ namespace lodlite::lod
 			return false;
 		}
 
-		void finishAttach(RE::FormID cellId, const std::string& world, std::int32_t cx, std::int32_t cy, const std::string& path, CloneResult res)
+		// A stand-in of this world and cell from another season (the season changed while the cell
+		// stayed loaded): "lodlite standin <world> x,y" or "lodlite standin <world>.<SUFFIX> x,y".
+		void detachOtherSeasons(RE::NiNode& cell3D, std::string_view world, const std::string& keep)
+		{
+			const std::string prefix = std::format("lodlite standin {}", world);
+			std::vector<RE::NiAVObject*> gone;
+			for (auto& child : cell3D.GetChildren()) {
+				if (!child)
+					continue;
+				const std::string_view n = child->name.c_str();
+				if (n.size() > prefix.size() && _strnicmp(n.data(), prefix.data(), prefix.size()) == 0 && (n[prefix.size()] == ' ' || n[prefix.size()] == '.') &&
+					_stricmp(n.data(), keep.c_str()) != 0 && n.substr(n.rfind(' ')) == std::string_view(keep).substr(keep.rfind(' ')))
+					gone.push_back(child.get());
+			}
+			for (auto* g : gone)
+				cell3D.DetachChild(g);
+		}
+
+		void attach(RE::FormID cellId);
+
+		// list: the season's or default list the model is from (SeasonalListName when it was queued).
+		void finishAttach(RE::FormID cellId, const std::string& world, const std::string& list, std::int32_t cx, std::int32_t cy, const std::string& path, CloneResult res)
 		{
 			inflight.erase(cellId);
 			if (!res.node) {
@@ -114,8 +137,14 @@ namespace lodlite::lod
 			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
 			if (!xy || xy->cellX != cx || xy->cellY != cy || !cell3D)
 				return;
-			if (attached(*cell3D, nodeName(world, cx, cy)))
+			if (SeasonalListName(world, "standins") != list) {  // the season changed while it loaded
+				attach(cellId);
 				return;
+			}
+			const std::string name = nodeName(list, cx, cy);
+			if (attached(*cell3D, name))
+				return;
+			detachOtherSeasons(*cell3D, world, name);
 
 			const auto t0 = std::chrono::steady_clock::now();
 			prof::Scope attScope(prof::Bucket::kAttach);
@@ -129,7 +158,7 @@ namespace lodlite::lod
 			const double attachMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			if (prof::Enabled())
 				prof::NoteSlowest("standin", path, attachMs);
-			logger::info("stand-ins: {} {},{} attached (load {:.1f} ms, attach {:.2f} ms)", world, cx, cy, res.loadMs, attachMs);
+			logger::info("stand-ins: {} {},{} attached (load {:.1f} ms, attach {:.2f} ms)", list, cx, cy, res.loadMs, attachMs);
 		}
 
 		void attach(RE::FormID cellId)
@@ -143,13 +172,17 @@ namespace lodlite::lod
 			const auto* xy = cell->GetCoordinates();
 			RE::NiNode* cell3D = data.loadedData ? data.loadedData->cell3D.get() : nullptr;
 			const char* world = data.worldSpace->GetFormEditorID();
-			if (!xy || !cell3D || !world || !*world || !lists.has(world, xy->cellX, xy->cellY))
+			if (!xy || !cell3D || !world || !*world)
 				return;
-			const std::string name = nodeName(world, xy->cellX, xy->cellY);
+			// The current season's stand-ins when it has its own (Seasons of Skyrim), else the default ones.
+			const std::string list = SeasonalListName(world, "standins");
+			if (!lists.has(list, xy->cellX, xy->cellY))
+				return;
+			const std::string name = nodeName(list, xy->cellX, xy->cellY);
 			if (attached(*cell3D, name))
 				return;
 
-			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", world, xy->cellX, xy->cellY);
+			const std::string path = std::format("lodlite\\standins\\{}\\{}.{}.nif", list, xy->cellX, xy->cellY);
 			if (!CloneLoaderFailed()) {
 				if (inflight.contains(cellId))
 					return;
@@ -159,8 +192,8 @@ namespace lodlite::lod
 				req.applyTextureSwaps = false;
 				req.applyDirectionalMaterial = false;
 				req.priority = true;
-				QueueCloneLoad(std::move(req), [cellId, worldName = std::string(world), cx = xy->cellX, cy = xy->cellY, path](CloneResult res) {
-					finishAttach(cellId, worldName, cx, cy, path, std::move(res));
+				QueueCloneLoad(std::move(req), [cellId, worldName = std::string(world), list, cx = xy->cellX, cy = xy->cellY, path](CloneResult res) {
+					finishAttach(cellId, worldName, list, cx, cy, path, std::move(res));
 				});
 				return;
 			}
@@ -168,6 +201,7 @@ namespace lodlite::lod
 			// Fallback when the background Havok loader is unavailable.
 			const auto t0 = std::chrono::steady_clock::now();
 			prof::Scope profScope(prof::Bucket::kStandIn);
+			detachOtherSeasons(*cell3D, world, name);
 			RE::NiPointer<RE::NiNode> model;
 			const RE::BSModelDB::DBTraits::ArgsType args{};
 			if (RE::BSModelDB::Demand(path.c_str(), model, args) != RE::BSResource::ErrorCode::kNone || !model) {
@@ -189,7 +223,7 @@ namespace lodlite::lod
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			if (prof::Enabled())
 				prof::NoteSlowest("standin", path, ms);
-			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", world, xy->cellX, xy->cellY, ms);
+			logger::info("stand-ins: {} {},{} attached ({:.1f} ms)", list, xy->cellX, xy->cellY, ms);
 		}
 
 		class CellLoaded final : public RE::BSTEventSink<RE::TESCellFullyLoadedEvent>

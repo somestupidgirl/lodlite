@@ -38,6 +38,9 @@ public:
 	static TerrainLayers build(const esp::LoadOrder& lo, uint32_t worldId);
 
 	const LandCellLayers* cell(int x, int y) const;
+	// A copy with these landscape textures (LTEX -> LTEX) swapped in every base and alpha layer, as
+	// Seasons of Skyrim swaps them in game; swappedCells counts the cells that changed.
+	TerrainLayers withTextureSwaps(const std::unordered_map<uint32_t, uint32_t>& swaps, size_t* swappedCells = nullptr) const;
 	const std::unordered_map<uint64_t, LandCellLayers>& cells() const { return cells_; }
 
 private:
