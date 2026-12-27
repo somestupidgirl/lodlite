@@ -104,10 +104,11 @@ namespace {
 
 Terrain Terrain::build(const LoadOrder& lo, uint32_t worldId)
 {
-	std::vector<PluginTerrain> data(lo.size());
-	parallelFor(lo.size(), 0, [&](size_t i) {
-		if (!isGeneratedLodPlugin(lo.entry(i).plugin.name()))
-			data[i] = extract(lo, i, worldId);
+	const auto order = lo.landOrder();  // with terrain-only plugins (LoadOrder::addTerrainOnly)
+	std::vector<PluginTerrain> data(order.size());
+	parallelFor(order.size(), 0, [&](size_t k) {
+		if (!isGeneratedLodPlugin(lo.entry(order[k]).plugin.name()))
+			data[k] = extract(lo, order[k], worldId);
 	});
 	Terrain t;
 	for (auto& d : data) {  // load order: later plugins win
