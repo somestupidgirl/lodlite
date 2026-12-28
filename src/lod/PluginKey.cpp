@@ -840,7 +840,7 @@ namespace {
 	}
 }
 
-LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
+LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos, const LodFormExtras* extras)
 {
 	LodForms f;
 	std::unordered_map<std::string, uint32_t> groupIdxByName;
@@ -897,6 +897,14 @@ LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
 		}
 	}
 
+	if (extras) {  // a swap's target counts where its original is placed
+		const auto placed = usedBaseIds;
+		for (const auto& [from, to] : extras->baseSwaps)
+			if (const auto it = placed.find(from); it != placed.end())
+				if (auto [t, inserted] = usedBaseIds.emplace(to, it->second); !inserted && t->second != it->second)
+					t->second = kGlobalFormGroup;
+	}
+
 	for (const auto& [bid, g] : usedBaseIds) {
 		assignGroup(basesMap, model.formKeys.of(bid), g);
 		if (const auto it = model.bases.find(bid); it != model.bases.end()) {
@@ -919,6 +927,15 @@ LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos)
 				basesMap.emplace(bk, kGlobalFormGroup);
 		f.bosEdids = bos->extraBaseEdids;
 		f.bosRegions = bos->extraRegionKeys;
+	}
+	if (extras) {
+		for (uint64_t k : extras->baseKeys)
+			basesMap.emplace(k, kGlobalFormGroup);
+		for (uint64_t k : extras->landKeys)
+			ltexsMap.emplace(k, kGlobalFormGroup);
+		f.bosEdids.insert(f.bosEdids.end(), extras->baseEdids.begin(), extras->baseEdids.end());
+		std::ranges::sort(f.bosEdids);
+		f.bosEdids.erase(std::ranges::unique(f.bosEdids).begin(), f.bosEdids.end());
 	}
 
 	f.worlds = sortedPairs(worldsMap);

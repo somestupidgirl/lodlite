@@ -2,6 +2,7 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "lod/Season.h"
 #include "util/GamePath.h"
 #include "util/Profile.h"
 
@@ -135,6 +136,7 @@ namespace lodlite::lod
 		struct WorldData
 		{
 			bool read = false;
+			std::string name;  // the list's: the world's editor ID, or "<world>.<SUFFIX>" (Season)
 			std::vector<Entry> all;
 			std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells;
 			float maxEntryDist = 0.0f;
@@ -271,12 +273,13 @@ namespace lodlite::lod
 				std::uint32_t orderedNodes = 0;
 			};
 
+			// The world's list by the name Tick picked (currentList_).
 			const WorldData& DataOf(RE::TESWorldSpace* a_world)
 			{
 				auto& wd = worlds_[a_world];
-				if (!wd.read) {
-					const char* id = a_world->GetFormEditorID();
-					wd = readWorld(id && *id ? id : std::format("{:08X}", a_world->GetFormID()));
+				if (!wd.read || wd.name != currentList_) {
+					wd = readWorld(currentList_);
+					wd.name = currentList_;
 				}
 				return wd;
 			}
@@ -486,6 +489,7 @@ namespace lodlite::lod
 				if (world != currentWorld_) {
 					ClearActive();
 					currentWorld_ = world;
+					currentList_.clear();
 					lastEval_ = {};
 					if (world)
 						logger::info("dynamic: entered worldspace {}", world->GetFormEditorID() ? world->GetFormEditorID() : "(unnamed)");
@@ -506,6 +510,19 @@ namespace lodlite::lod
 				if (!EnsureRoots())
 					return;
 
+				// Seasons of Skyrim: the current season's list when it has its own. A change of season
+				// starts over as a change of world does.
+				{
+					const char* id = world->GetFormEditorID();
+					std::string list = SeasonalListName(id && *id ? std::string(id) : std::format("{:08X}", world->GetFormID()), "dynamic");
+					if (list != currentList_) {
+						if (!currentList_.empty()) {
+							ClearActive();
+							logger::info("dynamic: season changed: list {}", list);
+						}
+						currentList_ = std::move(list);
+					}
+				}
 				const auto& wd = DataOf(world);
 				if (wd.all.empty())
 					return;
@@ -663,6 +680,7 @@ namespace lodlite::lod
 			Config cfg_;
 			std::unordered_map<RE::TESWorldSpace*, WorldData> worlds_;
 			RE::TESWorldSpace* currentWorld_ = nullptr;
+			std::string currentList_;  // the list of currentWorld_ in use (Season)
 			std::unordered_map<std::uint32_t, ActiveEntry> active_;
 			std::unordered_set<std::string> unloadable_;
 			RE::NiPointer<RE::NiNode> root_, staticRoot_, animRoot_;

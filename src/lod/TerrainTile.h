@@ -53,16 +53,18 @@ struct TerrainTile {
 // xLODGen's tiles. Throws std::invalid_argument when the resolution does not fit the lattice.
 std::optional<TerrainTile> buildTerrainTile(const world::Terrain& terrain, int level, int x, int y, const TerrainTileConfig& cfg = {});
 
-// meshes\terrain\<world>\<world>.<level>.<x>.<y>.btr
-std::string terrainTilePath(std::string_view world, int level, int x, int y);
-// textures\terrain\<world>\<world>.<level>.<x>.<y>.dds (normal: _n.dds), as the tile names them.
-std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal = false);
+// meshes\terrain\<world>\<world>.<level>.<x>.<y>.btr; season (Seasons of Skyrim's WIN, SPR, SUM,
+// AUT): <world>.<level>.<x>.<y>.<season>.btr.
+std::string terrainTilePath(std::string_view world, int level, int x, int y, std::string_view season = {});
+// textures\terrain\<world>\<world>.<level>.<x>.<y>.dds (normal: _n.dds), as the tile names them;
+// season: <...>.<season>.dds and <...>.<season>_n.dds.
+std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal = false, std::string_view season = {});
 
 // The tile as a .btr: UVs over the node (v down, as the engine's and xLODGen's terrain textures),
 // textures textures\terrain\<world>\<world>.<level>.<x>.<y>.dds + _n, water cells in one shape
 // per height with one segment per cell at level 4 (the engine hides a loaded cell's water), in one
 // shape above, as xLODGen writes them.
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y);
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, std::string_view season = {});
 
 // A terrain LOD tile as stored (.btr, ours or another tool's): the land shape and the water
 // cells (shapes with no shader property, any number of cells each). Other shapes (the backdrops some

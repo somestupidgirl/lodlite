@@ -44,6 +44,13 @@ struct TerrainLodInputs {
 	const vfs::AssetSource& assets;  // without lodlite's outputs (lod::openInputs)
 	const LodSettings& tree;
 	std::string world;  // editor ID
+	// Seasons of Skyrim suffix (WIN, SPR, SUM, AUT; lod/Seasons), layers with the season's land
+	// texture swaps: files <world>.<level>.<x>.<y>.<season>.btr / .dds / _n.dds and keys
+	// lodlite\<world>.<season>.terrain. A node whose inputs are the default build's (no swapped
+	// texture in it) gets the default files hard-linked (copied where links fail): build the default
+	// first. Nodes left to the installed terrain LOD get seasonal copies of it, unless a mod has them
+	// already: the plugin loads every node from its seasonal name. Empty: the default build.
+	std::string season;
 };
 
 struct TerrainLodLevelStats {
@@ -51,6 +58,7 @@ struct TerrainLodLevelStats {
 	size_t built = 0;      // inputs changed (or first build): written
 	size_t unchanged = 0;  // same inputs as the last build: skipped
 	size_t removed = 0;    // nodes of the last build that no longer have LAND: files deleted
+	size_t linked = 0;     // seasonal build: the default build's files linked (same inputs)
 	size_t vertices = 0;   // of the tiles built
 };
 
@@ -58,6 +66,7 @@ struct TerrainLodStats {
 	std::map<int, TerrainLodLevelStats> levels;
 	TerrainBakeStats bake;  // of the tiles built
 	size_t decodes = 0, unreadable = 0;  // TerrainTextureCache
+	size_t installedCopies = 0, installedKept = 0;  // seasonal build: installed tiles copied to seasonal names this run / unchanged
 	double seconds = 0;
 };
 
@@ -70,9 +79,10 @@ TerrainLodStats buildTerrainLod(const TerrainLodInputs& in, const std::filesyste
 
 // Deletes the world's terrain LOD files and keys (terrain LOD switched off, world dropped); the
 // number of files deleted.
-size_t removeTerrainLod(const std::filesystem::path& out, std::string_view world);
+// season: that season's files only.
+size_t removeTerrainLod(const std::filesystem::path& out, std::string_view world, std::string_view season = {});
 
-// Every file of the last build is in place (true when there was none).
-bool terrainLodPresent(const std::filesystem::path& out, std::string_view world);
+// Every file of the last build (of the season) is in place (true when there was none).
+bool terrainLodPresent(const std::filesystem::path& out, std::string_view world, std::string_view season = {});
 
 }

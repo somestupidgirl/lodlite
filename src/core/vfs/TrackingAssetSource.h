@@ -37,6 +37,12 @@ public:
 		return base_.origin(p);
 	}
 
+	std::string fileName(std::string_view p) const override
+	{
+		record(p, false);
+		return base_.fileName(p);
+	}
+
 	void listFiles(std::string_view folder, const std::function<void(const std::string&)>& fn) const override
 	{
 		base_.listFiles(folder, fn);

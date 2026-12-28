@@ -41,8 +41,14 @@ struct LodForms {
 	std::vector<uint64_t> bosRegions;                   // sorted REGN FormKeys referenced by BOS [Forms|<Region>] filters
 };
 
+// Forms the outputs depend on that no placed ref names: what the seasons' swaps (Seasons) put there.
+struct LodFormExtras {
+	std::vector<std::pair<uint32_t, uint32_t>> baseSwaps;  // runtime FormIDs: base -> the base shown instead
+	std::vector<uint64_t> baseKeys, baseEdids, landKeys;   // named, but not loaded: FormKeys, hashes of lower-case editor IDs, LTEX FormKeys
+};
+
 // Extracts exact FormKey dependency sets from a built WorldModel (after BOS swaps).
-LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos = nullptr);
+LodForms buildLodForms(const world::WorldModel& model, const BosStats* bos = nullptr, const LodFormExtras* extras = nullptr);
 void saveLodForms(const std::filesystem::path& out, const LodForms& forms);
 std::optional<LodForms> loadLodForms(const std::filesystem::path& out);
 
