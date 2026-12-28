@@ -85,6 +85,9 @@ struct SeasonSwaps {
 	std::unordered_map<uint32_t, uint32_t> landTextures;  // LTEX -> LTEX
 	size_t lines = 0;         // swap lines read
 	size_t unresolved = 0;    // a side names a form that is not loaded (or an LTEX by editor ID)
+	// The sides of those, for LodFormExtras (a plugin added later may bring them): FormKeys, hashes
+	// of lower-case editor IDs, LTEX FormKeys.
+	std::vector<uint64_t> missingBases, missingBaseEdids, missingLand;
 	size_t wrongSection = 0;  // the original is not of its section's record type, or a section switched off
 };
 SeasonSwaps resolveSeasonSwaps(const SeasonConfig& season, const world::WorldModel& model, const esp::LoadOrder& lo, const vfs::AssetSource& assets);

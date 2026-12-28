@@ -183,6 +183,7 @@ namespace {
 		uint32_t newBase = 0;  // 0: transform only
 		TransformOverride xform;
 		std::vector<uint32_t> includeLocs, excludeLocs;
+		std::vector<uint32_t> includeRegions, excludeRegions;
 		std::vector<uint32_t> includeWorlds, excludeWorlds;
 		bool unresolvableFilter = false;
 	};
@@ -358,12 +359,31 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 	const FormSpecs res(model, lo);
 
 	// Fast lookup of every placement across all worlds by FormID (for [References]/[Transforms]).
-	std::unordered_map<uint32_t, world::Placement*> refById;
+	std::unordered_map<uint32_t, std::pair<world::Worldspace*, world::Placement*>> refById;
 	for (auto& [wid, w] : model.worlds)
 		for (auto& [rid, p] : w.refs)
-			refById.emplace(rid, &p);
+			refById.emplace(rid, std::pair{&w, &p});
 
 	std::vector<FormRule> formRules;
+	auto recordUnresolvedBase = [&](std::string_view spec) {
+		const std::string t = trim(spec);
+		if (t.empty() || iequals(t, "NONE") || looksLikeTransforms(t) || t.find(',') != std::string::npos)
+			return;
+		if (t.find('~') != std::string::npos) {
+			if (const uint64_t fk = FormSpecs::parseFormKey(t))
+				st.extraBaseKeys.push_back(fk);
+		} else {
+			st.extraBaseEdids.push_back(Fnv{}.str(lower(t)).h);
+		}
+	};
+	auto finalizeExtras = [&]() {
+		std::ranges::sort(st.extraBaseKeys);
+		st.extraBaseKeys.erase(std::ranges::unique(st.extraBaseKeys).begin(), st.extraBaseKeys.end());
+		std::ranges::sort(st.extraBaseEdids);
+		st.extraBaseEdids.erase(std::ranges::unique(st.extraBaseEdids).begin(), st.extraBaseEdids.end());
+		std::ranges::sort(st.extraRegionKeys);
+		st.extraRegionKeys.erase(std::ranges::unique(st.extraRegionKeys).begin(), st.extraRegionKeys.end());
+	};
 
 	enum class Section { None, References, Transforms, Forms };
 	for (const auto& file : files) {
@@ -403,19 +423,23 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 							const bool neg = f.front() == '-';
 							if (neg) f.erase(0, 1);
 							else hasPositive = true;
-							bool isWorld = false;
-							const uint32_t fid = res.resolveFilter(f, isWorld);
+							FormSpecs::FilterKind fk = FormSpecs::FilterKind::None;
+							const uint32_t fid = res.resolveFilter(f, fk);
 							if (!fid)
 								continue;
-							if (isWorld)
+							if (fk == FormSpecs::FilterKind::World)
 								(neg ? secTemplate.excludeWorlds : secTemplate.includeWorlds).push_back(fid);
-							else
+							else if (fk == FormSpecs::FilterKind::Region) {
+								(neg ? secTemplate.excludeRegions : secTemplate.includeRegions).push_back(fid);
+								if (const uint64_t rk = model.formKeys.of(fid))
+									st.extraRegionKeys.push_back(rk);
+							} else if (fk == FormSpecs::FilterKind::Location)
 								(neg ? secTemplate.excludeLocs : secTemplate.includeLocs).push_back(fid);
 						}
 						// BOS positive comma-filters are OR: keep the rule whenever at least one
 						// positive filter resolved, and skip safely only if none resolved (e.g.
-						// interior cell / region-only filter).
-						if (hasPositive && secTemplate.includeWorlds.empty() && secTemplate.includeLocs.empty())
+						// interior cell-only filter).
+						if (hasPositive && secTemplate.includeWorlds.empty() && secTemplate.includeLocs.empty() && secTemplate.includeRegions.empty())
 							secTemplate.unresolvableFilter = true;
 					}
 				}
@@ -445,7 +469,8 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 				const auto rit = refById.find(refId);
 				if (rit == refById.end())
 					continue;
-				world::Placement& p = *rit->second;
+				world::Worldspace& ownerWorld = *rit->second.first;
+				world::Placement& p = *rit->second.second;
 
 				if (sec == Section::Transforms || looksLikeTransforms(cols[1])) {
 					const auto ov = parseTransforms(cols[1]);
@@ -460,7 +485,11 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 						continue;
 					}
 					if (ov.any()) {
+						const auto oldPos = p.pos;
 						applyTransform(p, ov);
+						const float dx = oldPos[0] - p.pos[0], dy = oldPos[1] - p.pos[1], dz = oldPos[2] - p.pos[2];
+						if (dx * dx + dy * dy + dz * dz > 32.0f * 32.0f)
+							ownerWorld.replacedRefs.push_back({p.base, oldPos});
 						++st.transforms;
 					}
 				} else {
@@ -479,17 +508,31 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 							continue;  // wrong-plugin/worldspace ref target: skip both base swap and transform
 						}
 					}
+					const uint32_t oldBase = p.base;
+					const auto oldPos = p.pos;
+					bool recordedReplaced = false;
 					const uint32_t newBase = res.resolveBase(cols[1]);
 					if (newBase) {
+						if (const uint64_t oldKey = model.formKeys.of(p.base))
+							st.extraBaseKeys.push_back(oldKey);
+						if (newBase != p.base) {
+							ownerWorld.replacedRefs.push_back({oldBase, oldPos});
+							recordedReplaced = true;
+						}
 						// 0x3B (XMarker) or any marker base removes the object cleanly.
 						if (newBase == 0x3Bu)
 							p.flags |= esp::RecFlag::Deleted;
 						else
 							p.base = newBase;
 						++st.refSwaps;
+					} else {
+						recordUnresolvedBase(cols[1]);
 					}
 					if (hasXform && !ov.hasRandom && ov.any()) {
 						applyTransform(p, ov);
+						const float dx = oldPos[0] - p.pos[0], dy = oldPos[1] - p.pos[1], dz = oldPos[2] - p.pos[2];
+						if (!recordedReplaced && dx * dx + dy * dy + dz * dz > 32.0f * 32.0f)
+							ownerWorld.replacedRefs.push_back({oldBase, oldPos});
 						++st.transforms;
 					}
 				}
@@ -501,8 +544,11 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 					continue;  // randomized pool (e.g. Fencewoven03,B,C,D)
 				}
 				const uint32_t origBase = res.resolveBase(cols[0]);
-				if (!origBase)
+				if (!origBase) {
+					recordUnresolvedBase(cols[0]);
+					recordUnresolvedBase(cols[1]);
 					continue;
+				}
 				FormRule rule = secTemplate;
 				rule.origBase = origBase;
 				if (looksLikeTransforms(cols[1])) {
@@ -510,8 +556,10 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 				} else {
 					if (!iequals(cols[1], "NONE")) {
 						rule.newBase = res.resolveBase(cols[1]);
-						if (!rule.newBase)
+						if (!rule.newBase) {
+							recordUnresolvedBase(cols[1]);
 							continue;
+						}
 					}
 					if (cols.size() >= 3 && looksLikeTransforms(cols[2]))
 						rule.xform = parseTransforms(cols[2]);
@@ -526,8 +574,10 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 		}
 	}
 
-	if (formRules.empty())
+	if (formRules.empty()) {
+		finalizeExtras();
 		return st;
+	}
 
 	// Group FormRules by origBase for O(1) lookup per ref.
 	std::unordered_map<uint32_t, std::vector<const FormRule*>> rulesByBase;
@@ -555,20 +605,33 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 			if (rit == rulesByBase.end())
 				continue;
 			const auto c = p.cell();
-			const auto lit = w.cellLocations.find(cellKey(c[0], c[1]));
+			const uint64_t ck = cellKey(c[0], c[1]);
+			const auto lit = w.cellLocations.find(ck);
 			const uint32_t cellLoc = lit != w.cellLocations.end() ? lit->second : 0;
+			const auto rgit = w.cellRegions.find(ck);
+			const std::vector<uint32_t>* cellRegs = rgit != w.cellRegions.end() ? &rgit->second : nullptr;
 
 			// Later rules override earlier ones (BOS order); apply last matching rule.
+			// Negated filters are AND-NOT; positive comma-separated filters are OR across
+			// worlds, locations, and regions (matching po3_BaseObjectSwapper).
 			const FormRule* winner = nullptr;
 			for (const FormRule* r : rit->second) {
 				if (!r->excludeWorlds.empty() && std::ranges::contains(r->excludeWorlds, wid))
 					continue;
 				if (!r->excludeLocs.empty() && cellLoc && locInSet(cellLoc, r->excludeLocs))
 					continue;
-				if (!r->includeWorlds.empty() && !std::ranges::contains(r->includeWorlds, wid))
+				if (!r->excludeRegions.empty() && cellRegs &&
+					std::ranges::any_of(*cellRegs, [&](uint32_t rg) { return std::ranges::contains(r->excludeRegions, rg); }))
 					continue;
-				if (!r->includeLocs.empty() && (!cellLoc || !locInSet(cellLoc, r->includeLocs)))
-					continue;
+				const bool hasInclude = !r->includeWorlds.empty() || !r->includeLocs.empty() || !r->includeRegions.empty();
+				if (hasInclude) {
+					const bool matchWorld = !r->includeWorlds.empty() && std::ranges::contains(r->includeWorlds, wid);
+					const bool matchLoc = !r->includeLocs.empty() && cellLoc && locInSet(cellLoc, r->includeLocs);
+					const bool matchReg = !r->includeRegions.empty() && cellRegs &&
+						std::ranges::any_of(*cellRegs, [&](uint32_t rg) { return std::ranges::contains(r->includeRegions, rg); });
+					if (!matchWorld && !matchLoc && !matchReg)
+						continue;
+				}
 				winner = r;
 			}
 			if (!winner)
@@ -577,7 +640,16 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 				++st.skippedCrossCell;
 				continue;
 			}
+			const uint32_t oldBase = p.base;
+			const auto oldPos = p.pos;
+			bool recordedReplaced = false;
 			if (winner->newBase) {
+				if (const uint64_t oldKey = model.formKeys.of(p.base))
+					st.extraBaseKeys.push_back(oldKey);
+				if (winner->newBase != p.base) {
+					w.replacedRefs.push_back({oldBase, oldPos});
+					recordedReplaced = true;
+				}
 				if (winner->newBase == 0x3Bu)
 					p.flags |= esp::RecFlag::Deleted;
 				else
@@ -586,10 +658,14 @@ BosStats applyBosSwaps(world::WorldModel& model, const esp::LoadOrder& lo, const
 			}
 			if (winner->xform.any()) {
 				applyTransform(p, winner->xform);
+				const float dx = oldPos[0] - p.pos[0], dy = oldPos[1] - p.pos[1], dz = oldPos[2] - p.pos[2];
+				if (!recordedReplaced && dx * dx + dy * dy + dz * dz > 32.0f * 32.0f)
+					w.replacedRefs.push_back({oldBase, oldPos});
 				++st.transforms;
 			}
 		}
 	}
+	finalizeExtras();
 	return st;
 }
 

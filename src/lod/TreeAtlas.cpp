@@ -150,11 +150,6 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 	struct Shelf {
 		uint32_t y = 0, h = 0, x = 0;
 	};
-	struct Placed {
-		const TreeImpostor* tree = nullptr;
-		size_t view = 0;
-		uint32_t w = 0, h = 0, x = 0, y = 0;
-	};
 	struct PagePlan {
 		uint32_t usedY = 0;
 		std::vector<Shelf> shelves;
@@ -232,42 +227,13 @@ TreeAtlas TreeAtlas::pack(const std::vector<const TreeImpostor*>& trees, uint32_
 
 	atlas.pages_.resize(plans.size());
 	for (uint32_t pi = 0; pi < static_cast<uint32_t>(plans.size()); ++pi) {
-		const auto& plan = plans[pi];
+		auto& plan = plans[pi];
 		const uint32_t height = std::max(4u, std::bit_ceil(plan.usedY));
 		auto& page = atlas.pages_[pi];
-		page.color = render::Image(pageWidth, height);
-		page.normal = render::Image(pageWidth, height);
-		// Fill unused atlas texels with flat tangent normal (0, 0, 1) so mipmaps never bleed black across tile seams.
-		for (size_t i = 0; i < page.normal.rgba.size(); i += 4) {
-			page.normal.rgba[i + 0] = 128;
-			page.normal.rgba[i + 1] = 128;
-			page.normal.rgba[i + 2] = 255;
-			page.normal.rgba[i + 3] = 255;
-		}
-		for (const auto& it : plan.items) {
-			const auto& v = it.tree->cards[it.view].image;
-			const bool resized = it.w != v.color.width || it.h != v.color.height;
-			if (!resized) {
-				for (uint32_t row = 0; row < it.h; ++row) {
-					std::copy_n(v.color.at(0, row), size_t(it.w) * 4, page.color.at(it.x, it.y + row));
-					const uint8_t* s = v.normal.at(0, row);
-					uint8_t* d = page.normal.at(it.x, it.y + row);
-					for (uint32_t px = 0; px < it.w; ++px, s += 4, d += 4) {
-						d[0] = s[0];
-						d[1] = static_cast<uint8_t>(255 - s[1]);  // baked: y up; LOD normal maps: green down
-						d[2] = s[2];
-						d[3] = 255;
-					}
-				}
-			} else {
-				const auto rc = resizeView(v.color, it.w, it.h, false);
-				const auto rn = resizeView(v.normal, it.w, it.h, true);
-				for (uint32_t row = 0; row < it.h; ++row) {
-					std::copy_n(rc.at(0, row), size_t(it.w) * 4, page.color.at(it.x, it.y + row));
-					std::copy_n(rn.at(0, row), size_t(it.w) * 4, page.normal.at(it.x, it.y + row));
-				}
-			}
-			page.cards.push_back({it.x, it.y, cell(it.w), cell(it.h)});
+		page.width = pageWidth;
+		page.height = height;
+		page.items = std::move(plan.items);
+		for (const auto& it : page.items) {
 			auto& entry = atlas.entries_[it.tree];
 			entry.page = pi;
 			entry.rects.resize(it.tree->cards.size());
@@ -293,8 +259,47 @@ void TreeAtlas::write(const std::filesystem::path& ddsFile, render::Gpu* gpu) co
 {
 	const std::string base = pathU8(ddsFile);
 	for (uint32_t pi = 0; pi < static_cast<uint32_t>(pages_.size()); ++pi) {
-		render::saveDds(pages_[pi].color, u8path(treeAtlasPagePath(base, pi, false)), {render::DdsFormat::BC7, 0.5f, true, pages_[pi].cards}, gpu);
-		render::saveDds(pages_[pi].normal, u8path(treeAtlasPagePath(base, pi, true)), {render::DdsFormat::BC7}, gpu);
+		const auto& page = pages_[pi];
+		render::Image color(page.width, page.height);
+		render::Image normal(page.width, page.height);
+		// Fill unused atlas texels with flat tangent normal (0, 0, 1) so mipmaps never bleed black across tile seams.
+		for (size_t i = 0; i < normal.rgba.size(); i += 4) {
+			normal.rgba[i + 0] = 128;
+			normal.rgba[i + 1] = 128;
+			normal.rgba[i + 2] = 255;
+			normal.rgba[i + 3] = 255;
+		}
+		std::vector<render::CoverageRegion> cards;
+		cards.reserve(page.items.size());
+		for (const auto& it : page.items) {
+			const auto& v = it.tree->cards[it.view].image;
+			if (v.color.rgba.empty() || v.normal.rgba.empty())
+				throw std::logic_error(std::format("tree atlas: card image for '{}' was released before write()", it.tree->model));
+			const bool resized = it.w != v.color.width || it.h != v.color.height;
+			if (!resized) {
+				for (uint32_t row = 0; row < it.h; ++row) {
+					std::copy_n(v.color.at(0, row), size_t(it.w) * 4, color.at(it.x, it.y + row));
+					const uint8_t* s = v.normal.at(0, row);
+					uint8_t* d = normal.at(it.x, it.y + row);
+					for (uint32_t px = 0; px < it.w; ++px, s += 4, d += 4) {
+						d[0] = s[0];
+						d[1] = static_cast<uint8_t>(255 - s[1]);  // baked: y up; LOD normal maps: green down
+						d[2] = s[2];
+						d[3] = 255;
+					}
+				}
+			} else {
+				const auto rc = resizeView(v.color, it.w, it.h, false);
+				const auto rn = resizeView(v.normal, it.w, it.h, true);
+				for (uint32_t row = 0; row < it.h; ++row) {
+					std::copy_n(rc.at(0, row), size_t(it.w) * 4, color.at(it.x, it.y + row));
+					std::copy_n(rn.at(0, row), size_t(it.w) * 4, normal.at(it.x, it.y + row));
+				}
+			}
+			cards.push_back({it.x, it.y, cell(it.w), cell(it.h)});
+		}
+		render::saveDds(color, u8path(treeAtlasPagePath(base, pi, false)), {render::DdsFormat::BC7, 0.5f, true, cards}, gpu);
+		render::saveDds(normal, u8path(treeAtlasPagePath(base, pi, true)), {render::DdsFormat::BC7}, gpu);
 	}
 	// Remove stale higher-numbered page files left over when a modlist shrinks to fewer pages.
 	std::error_code ec;

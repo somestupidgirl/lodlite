@@ -1,5 +1,7 @@
 #include "lod/Season.h"
 
+#include "util/GamePath.h"
+
 #include <array>
 #include <cctype>
 #include <charconv>
@@ -49,14 +51,14 @@ namespace lodlite::lod
 			for (std::size_t i = 0; i < kMonths.size(); ++i)
 				c.months[i] = kMonths[i].second;
 			std::error_code ec;
-			c.installed = std::filesystem::exists("Data\\SKSE\\Plugins\\po3_SeasonsOfSkyrim.dll", ec);
+			c.installed = std::filesystem::exists(lodlite::util::GamePath("Data\\SKSE\\Plugins\\po3_SeasonsOfSkyrim.dll"), ec);
 			if (!c.installed) {
 				logger::info("season: Seasons of Skyrim not installed: default lists");
 				return c;
 			}
 			// [Settings] keys, case-blind; a value that is not a whole number keeps the default.
 			std::unordered_map<std::string, int> settings;
-			std::ifstream in("Data\\SKSE\\Plugins\\po3_SeasonsOfSkyrim.ini");
+			std::ifstream in(lodlite::util::GamePath("Data\\SKSE\\Plugins\\po3_SeasonsOfSkyrim.ini"));
 			std::string section;
 			for (std::string line; std::getline(in, line);) {
 				if (line.starts_with("\xEF\xBB\xBF"))  // UTF-8 byte order mark (the plugin's own ini has one)
@@ -151,7 +153,7 @@ namespace lodlite::lod
 		auto it = listThere.find(key);
 		if (it == listThere.end()) {
 			std::error_code ec;
-			it = listThere.emplace(key, std::filesystem::exists(std::format("Data\\lodlite\\{}.{}", name, a_ext), ec)).first;
+			it = listThere.emplace(key, std::filesystem::exists(lodlite::util::GamePath(std::format("Data\\lodlite\\{}.{}", name, a_ext)), ec)).first;
 			if (!it->second)
 				logger::info("season: no {} list for {} in {}: the default one", a_ext, a_world, season);
 		}

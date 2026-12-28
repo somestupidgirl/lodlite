@@ -9,6 +9,7 @@
 #include "lod/MidRing.h"
 #include "lod/Occlusion.h"
 #include "lod/StandIns.h"
+#include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <cctype>
@@ -20,7 +21,7 @@ namespace
 {
 	bool readIniBool(std::string_view a_section, std::string_view a_key, bool a_default)
 	{
-		std::ifstream in("Data\\SKSE\\Plugins\\lodlite.ini");
+		std::ifstream in(lodlite::util::GamePath("Data\\SKSE\\Plugins\\lodlite.ini"));
 		if (!in)
 			return a_default;
 		auto trim = [](std::string_view s) {
@@ -63,7 +64,7 @@ namespace
 
 	double readIniDouble(std::string_view a_section, std::string_view a_key, double a_default)
 	{
-		std::ifstream in("Data\\SKSE\\Plugins\\lodlite.ini");
+		std::ifstream in(lodlite::util::GamePath("Data\\SKSE\\Plugins\\lodlite.ini"));
 		if (!in)
 			return a_default;
 		auto trim = [](std::string_view s) {

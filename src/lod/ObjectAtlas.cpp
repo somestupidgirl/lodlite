@@ -403,7 +403,8 @@ void ObjectAtlas::write(render::Gpu* gpu, unsigned threads)
 		render::fillRect(color, 0, 0, cfg_.page, {128, 128, 128, static_cast<uint8_t>(page.alpha ? 0 : 255)});
 		render::fillRect(normal, 0, 0, cfg_.page, kFlatNormal);
 		std::atomic<size_t> failed{0};
-		parallelFor(page.slots.size(), threads, [&](size_t k) {
+		const unsigned paintThreads = std::min(threadCount(threads), 8u);
+		parallelFor(page.slots.size(), paintThreads, [&](size_t k) {
 			if (!paint(slots_.at(page.slots[k]), color, normal))
 				++failed;
 		});

@@ -29,7 +29,7 @@ int sizes(const Args& a)
 	const WorldRefs wr(*in, wa, a.level);
 	auto gpu = render::Gpu::create();
 	const auto pbr = lod::PbrPatcher::forPGLite(assets);
-	lod::TreeImpostorCache cache(assets, *gpu, a.cache, treeBakeConfig(a), pbr.get());
+	lod::TreeImpostorCache cache(assets, *gpu, a.cache, treeBakeConfig(a, assets), pbr.get());
 
 	struct Row {
 		std::string kind, model;

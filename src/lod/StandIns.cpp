@@ -15,11 +15,11 @@ namespace lodlite::lod {
 namespace fs = std::filesystem;
 
 namespace {
-	float dist2(const world::Placement& a, const world::Placement& b)
+	float dist2Pos(const std::array<float, 3>& a, const std::array<float, 3>& b)
 	{
 		float d = 0;
 		for (int k = 0; k < 3; ++k)
-			d += (a.pos[k] - b.pos[k]) * (a.pos[k] - b.pos[k]);
+			d += (a[k] - b[k]) * (a[k] - b[k]);
 		return d;
 	}
 
@@ -43,9 +43,30 @@ namespace {
 		return cells;
 	}
 
+	// Natural ground/cliff/rock clutter inside a walled-city child worldspace: the parent
+	// worldspace already renders its own full-detail exterior terrain and rocks along the city
+	// walls, while child-world copies sit at slightly different spots and protrude through the
+	// walls as blurry low-res LOD blobs when attached as close-up stand-ins. Keeps city trees
+	// (landscape\trees\) and unique landmarks (landscape\unique\) untouched.
+	bool isChildLandscapeGround(std::string_view path)
+	{
+		if (path.empty())
+			return false;
+		const std::string p = vfs::normalizePath(path);
+		auto has = [&](std::string_view sub) {
+			return p.starts_with(sub) || p.find(sub) != std::string::npos &&
+				(p.starts_with("meshes\\" + std::string(sub)) || p.find("\\" + std::string(sub)) != std::string::npos);
+		};
+		return has("landscape\\rocks\\") || has("landscape\\mountains\\") ||
+			has("landscape\\dirtcliffs\\") || has("landscape\\tundra\\") ||
+			has("landscape\\snowdrifts\\") || has("landscape\\ice\\");
+	}
+
 	bool fromChild(const RefOutcome& o, const world::Worldspace* parent, const ParentLodStandIns& ps)
 	{
-		return o.world && o.world != parent && o.ref && o.base && !ps.contains(*o.ref, *o.base);
+		return o.world && o.world != parent && o.ref && o.base &&
+			!isChildRoadModel(o.base->model) && !isChildLodProxyModel(o.base->model) &&
+			!isChildLandscapeGround(o.base->model) && !ps.contains(*o.ref, *o.base);
 	}
 
 	constexpr float kCell = 4096.0f;
@@ -67,18 +88,30 @@ ParentLodStandIns::ParentLodStandIns(const world::WorldModel& model, const world
 	if (!parent)
 		return;
 	for (auto& [id, r] : parent->refs) {
-		if (!r.alwaysPresent())
-			continue;
 		auto b = model.bases.find(r.base);
 		if (b == model.bases.end() || isTwinMarkerModel(b->second.model))
 			continue;
 		Entry e;
-		e.ref = &r;
+		e.pos = r.pos;
+		e.rotZ = r.rot[2];
 		e.stem = twinModelStem(b->second.model);
 		e.normStem = normTwinStem(e.stem);
 		e.box = worldBounds(b->second, r);
 		e.maxExtent = e.box.maxExtent();
+		e.alwaysPresent = r.alwaysPresent();
 		const auto [gx, gy] = gridCell(r.pos);
+		grid_[gridKey(gx, gy)].push_back(std::move(e));
+	}
+	for (const auto& rr : parent->replacedRefs) {
+		auto b = model.bases.find(rr.base);
+		if (b == model.bases.end() || isTwinMarkerModel(b->second.model))
+			continue;
+		Entry e;
+		e.pos = rr.pos;
+		e.stem = twinModelStem(b->second.model);
+		e.normStem = normTwinStem(e.stem);
+		e.alwaysPresent = false;
+		const auto [gx, gy] = gridCell(rr.pos);
 		grid_[gridKey(gx, gy)].push_back(std::move(e));
 	}
 }
@@ -100,20 +133,26 @@ bool ParentLodStandIns::contains(const world::Placement& ref, const world::BaseO
 			if (it == grid_.end())
 				continue;
 			for (const auto& e : it->second) {
-				const float d2 = dist2(*e.ref, ref);
-				if (d2 > 256.0f * 256.0f)
+				const float d2 = dist2Pos(e.pos, ref.pos);
+				if (d2 > 384.0f * 384.0f)
+					continue;
+				// 0. Exact same stem within 32 u of any parent ref (including disabled/deleted/replaced):
+				// never project a forgotten child-world backdrop twin over a modded parent cell.
+				if (d2 <= 32.0f * 32.0f && e.stem == st)
+					return true;
+				if (!e.alwaysPresent)
 					continue;
 				// 1. Vanilla "<stem>LOD" and "<stem>_LOD" parent stand-ins (Whiterun & Solitude buildings).
 				if (e.stem == stLod || e.stem == stULod) {
 					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 64.0f, 128.0f);
-					const float dyaw = yawDiffDeg(ref.rot[2], e.ref->rot[2]);
+					const float dyaw = yawDiffDeg(ref.rot[2], e.rotZ);
 					if (d2 <= lim * lim && (dyaw <= 25.0f || std::abs(dyaw - 180.0f) <= 25.0f))
 						return true;
 				}
-				// 2. Same or exterior/interior/city normalized stem (<= 32 u, or nudged <= 256 u with >= 50% 3D OBND overlap).
+				// 2. Same or exterior/interior/city normalized stem (<= 32 u, or nudged <= 384 u with >= 50% 3D OBND overlap).
 				if (e.stem == st || e.normStem == nst) {
-					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 256.0f);
-					if (d2 <= lim * lim && yawDiffDeg(ref.rot[2], e.ref->rot[2]) <= 25.0f) {
+					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 384.0f);
+					if (d2 <= lim * lim && yawDiffDeg(ref.rot[2], e.rotZ) <= 25.0f) {
 						if (d2 <= 32.0f * 32.0f)
 							return true;
 						if (cbox.valid && e.box.valid && boxCoverage(cbox, e.box, 0.0f) >= 0.50f)

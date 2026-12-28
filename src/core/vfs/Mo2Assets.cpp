@@ -284,23 +284,23 @@ uint64_t Mo2Assets::fingerprint(const std::vector<std::string>& folders, const s
 			h.str(it->path).add(rank).add(it->size).add(it->time);
 		}
 	}
-	// Hash only archive entries matching the requested folders (in deterministic sorted order)
-	// so unrelated BSAs (e.g. clothing/weapon/voice mods) do not invalidate this fingerprint.
-	std::vector<std::string> matched;
+	// Hash winning archive stamp per matching entry path (later archives win in Skyrim's BSA order).
+	// Order-invariant for non-overlapping BSAs (e.g. LOOT reordering unrelated plugins), while still
+	// detecting any real BSA override conflict on the same path.
+	std::unordered_map<std::string, uint64_t> winningArchive;
 	for (size_t i = 0; i < archives_.size(); ++i) {
-		matched.clear();
+		const uint64_t st = archiveStamps_[i];
 		archives_[i].forEachName([&](const std::string& p) {
 			if (std::ranges::any_of(prefixes, [&](const std::string& pref) { return p.starts_with(pref); }) &&
 				!std::ranges::any_of(skip, [&](const std::string& s) { return p.starts_with(s); }))
-				matched.push_back(p);
+				winningArchive[p] = st;
 		});
-		if (matched.empty())
-			continue;
-		std::ranges::sort(matched);
-		h.add(archiveStamps_[i]).add(matched.size());
-		for (const auto& p : matched)
-			h.str(p);
 	}
+	std::vector<std::pair<std::string, uint64_t>> sortedArchiveEntries(winningArchive.begin(), winningArchive.end());
+	std::ranges::sort(sortedArchiveEntries, {}, &std::pair<std::string, uint64_t>::first);
+	h.add(sortedArchiveEntries.size());
+	for (const auto& [p, st] : sortedArchiveEntries)
+		h.str(p).add(st);
 	return h.h;
 }
 
@@ -327,7 +327,7 @@ uint64_t Mo2Assets::lodDiscoveryFingerprint() const
 	};
 
 	Fnv h;
-	h.add(uint64_t{2});  // discovery filter version (2: filter BSAs by discovery predicate, drop top-level dyndolod\ covered by TexGenRules)
+	h.add(uint64_t{3});  // discovery filter version (3: order-invariant winning BSA stamp per discovery path; 2: filter BSAs by discovery predicate)
 	auto hashRange = [&](std::string_view prefix, auto&& keep) {
 		const std::string p = folderPrefix(prefix);
 		h.str(p);
@@ -345,23 +345,22 @@ uint64_t Mo2Assets::lodDiscoveryFingerprint() const
 	hashRange("meshes", isDiscoveryMesh);
 	hashRange("textures", isDiscoveryTex);
 
-	// Hash only archives that contain LOD-discovery files (and their matching entry paths) so
-	// adding/removing/updating unrelated BSAs (clothing, weapons, audio, animations) never forces
-	// a rebuild; full meshes/textures inside BSAs are tracked per-world in lodlite\<world>.deps.
-	std::vector<std::string> matched;
+	// Winning archive stamp per LOD-discovery path (later archives win in Skyrim's BSA order).
+	// Order-invariant for non-overlapping BSAs (e.g. LOOT reordering unrelated plugins), while
+	// still detecting any real BSA override conflict on the same discovery path.
+	std::unordered_map<std::string, uint64_t> winningArchive;
 	for (size_t i = 0; i < archives_.size(); ++i) {
-		matched.clear();
+		const uint64_t st = archiveStamps_[i];
 		archives_[i].forEachName([&](const std::string& p) {
 			if (isDiscoveryLodSettings(p) || isDiscoveryMesh(p) || isDiscoveryTex(p))
-				matched.push_back(p);
+				winningArchive[p] = st;
 		});
-		if (matched.empty())
-			continue;
-		std::ranges::sort(matched);
-		h.add(archiveStamps_[i]).add(matched.size());
-		for (const auto& p : matched)
-			h.str(p);
 	}
+	std::vector<std::pair<std::string, uint64_t>> sortedArchiveEntries(winningArchive.begin(), winningArchive.end());
+	std::ranges::sort(sortedArchiveEntries, {}, &std::pair<std::string, uint64_t>::first);
+	h.add(sortedArchiveEntries.size());
+	for (const auto& [p, st] : sortedArchiveEntries)
+		h.str(p).add(st);
 	return h.h;
 }
 

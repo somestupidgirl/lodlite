@@ -148,11 +148,13 @@ namespace {
 			m.emissive = {ls->emissiveColor.x, ls->emissiveColor.y, ls->emissiveColor.z};
 			m.emissiveMult = ls->emissiveMultiple;
 			m.glossiness = ls->glossiness;
-			m.softLighting = ls->softlighting;
-			m.rimPower = ls->rimlightPower;
 			m.specular = {ls->specularColor.x, ls->specularColor.y, ls->specularColor.z};
 			m.specularStrength = ls->specularStrength;
 			m.alpha = ls->alpha;
+			m.softLighting = ls->softlighting;
+			m.rimPower = ls->rimlightPower;
+			if (isPbrTexture(m.textures[0]))
+				m.pbr = {m.specularStrength, m.glossiness, (m.flags2 & 0x04000000) && !(m.flags2 & 0x08000000), m.specular, m.softLighting};  // Rim_ without Back_Lighting
 		}
 		if (auto* ap = hdr.GetBlock<NiAlphaProperty>(shape->AlphaPropertyRef())) {
 			m.hasAlpha = true;

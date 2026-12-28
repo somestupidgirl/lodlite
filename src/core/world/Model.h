@@ -100,6 +100,14 @@ struct Placement {
 	std::array<int, 2> cell() const;  // exterior cell grid from position
 };
 
+// Pre-override/pre-BOS placement snapshot of a ref that a later plugin or BOS moved (>32 u),
+// base-swapped, or deleted: lets child-world twin matching remember vanilla exterior backdrop
+// twins even after a road/outskirts mod sinks, moves, or replaces the parent-world copy.
+struct ReplacedRef {
+	uint32_t base = 0;
+	std::array<float, 3> pos{};
+};
+
 struct Worldspace {
 	std::string editorId;
 	uint32_t parent = 0;
@@ -108,7 +116,10 @@ struct Worldspace {
 	std::unordered_set<uint32_t> listedLargeRefs;  // WRLD RNAM, union over every plugin (what their authors marked large; lod/MidRing)
 	std::unordered_set<uint32_t> largeRefs;  // the engine's large refs: RNAM union over master-flagged plugins, minus refs a non-master plugin overrides
 	std::unordered_map<uint32_t, Placement> refs;
-	std::unordered_map<uint64_t, uint32_t> cellLocations;  // (x<<32 | y) -> LCTN FormID (CELL XLCN, for BOS [Forms|Location])
+	std::vector<ReplacedRef> replacedRefs;
+	std::unordered_map<uint64_t, uint32_t> cellLocations;              // (x<<32 | y) -> LCTN FormID (CELL XLCN, for BOS [Forms|Location])
+	std::unordered_map<uint64_t, std::vector<uint32_t>> cellRegions;   // (x<<32 | y) -> REGN FormIDs (CELL XCLR, for BOS [Forms|Region])
+	std::unordered_set<uint64_t> navmCells;                            // packed (x<<32 | y) cells containing an active (non-deleted) NAVM record
 };
 
 // LCTN: location hierarchy (EDID + parent LCTN PNAM), used for BOS location filters.
@@ -135,6 +146,7 @@ struct WorldModel {
 	std::unordered_map<uint32_t, TextureSet> textureSets;
 	std::unordered_map<uint32_t, uint32_t> landTextures;  // LTEX -> its TXST (TNAM; 0: none)
 	std::unordered_map<uint32_t, Location> locations;
+	std::unordered_map<uint32_t, std::string> regions;  // REGN FormID -> EDID (for BOS [Forms|Region])
 	std::unordered_map<uint32_t, Worldspace> worlds;
 	// The IDs above are runtime FormIDs (they follow the load order); these keys do not, for
 	// manifests and input hashes.

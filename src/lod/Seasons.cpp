@@ -276,6 +276,18 @@ SeasonSwaps resolveSeasonSwaps(const SeasonConfig& season, const world::WorldMod
 {
 	SeasonSwaps sw;
 	const FormSpecs specs(model, lo);
+	auto noteMissingBase = [&](const std::string& spec, uint32_t id) {
+		if (id && model.bases.contains(id))
+			return;
+		if (!spec.contains('~'))
+			sw.missingBaseEdids.push_back(Fnv{}.str(lower(spec)).h);
+		else if (const uint64_t k = FormSpecs::parseFormKey(spec))
+			sw.missingBases.push_back(k);
+	};
+	auto noteMissingLand = [&](const std::string& spec, uint32_t id) {
+		if (const uint64_t k = id && model.landTextures.contains(id) ? 0 : FormSpecs::parseFormKey(spec))
+			sw.missingLand.push_back(k);
+	};
 	for (const auto& f : season.swapFiles) {
 		const bool generated = stemOf(f) == kGenerated;
 		forEachLine(text(assets, f), [&](const std::string& section, const std::string& line) {
@@ -295,6 +307,8 @@ SeasonSwaps resolveSeasonSwaps(const SeasonConfig& season, const world::WorldMod
 				const uint32_t from = specs.resolvePluginForm(cols[0]), to = specs.resolvePluginForm(cols[1]);
 				if (!from || !to || !model.landTextures.contains(from) || !model.landTextures.contains(to)) {
 					++sw.unresolved;
+					noteMissingLand(cols[0], from);
+					noteMissingLand(cols[1], to);
 					return;
 				}
 				sw.landTextures[from] = to;
@@ -302,8 +316,10 @@ SeasonSwaps resolveSeasonSwaps(const SeasonConfig& season, const world::WorldMod
 			}
 			const uint32_t from = specs.resolveBase(cols[0]), to = specs.resolveBase(cols[1]);
 			const auto b = model.bases.find(from);
+			noteMissingBase(cols[1], to);
 			if (!from || !to || b == model.bases.end()) {
 				++sw.unresolved;
+				noteMissingBase(cols[0], from);
 				return;
 			}
 			if (b->second.kind != k.kind) {

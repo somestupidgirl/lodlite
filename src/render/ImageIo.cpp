@@ -264,6 +264,49 @@ bool isSkyrimLoadableDds(std::span<const uint8_t> b)
 	return true;
 }
 
+bool ddsHasLowAlpha(std::span<const uint8_t> bytes, uint8_t threshold)
+{
+	using namespace DirectX;
+	if (!isSkyrimLoadableDds(bytes))
+		return false;
+	TexMetadata meta;
+	ScratchImage img, rgba;
+	if (FAILED(LoadFromDDSMemory(bytes.data(), bytes.size(), DDS_FLAGS_NONE, &meta, img)))
+		return false;
+	if (!HasAlpha(meta.format))
+		return false;
+	size_t level = 0;
+	for (size_t l = meta.mipLevels; l-- > 1;)
+		if (const DirectX::Image* m = img.GetImage(l, 0, 0); m && m->width >= 64 && m->height >= 64) {
+			level = l;
+			break;
+		}
+	const DirectX::Image* top = img.GetImage(level, 0, 0);
+	if (!top)
+		return false;
+	const DirectX::Image* r = nullptr;
+	if (IsCompressed(meta.format)) {
+		if (FAILED(Decompress(*top, DXGI_FORMAT_R8G8B8A8_UNORM, rgba)))
+			return false;
+		r = rgba.GetImage(0, 0, 0);
+	} else if (meta.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+		if (FAILED(Convert(*top, DXGI_FORMAT_R8G8B8A8_UNORM, TEX_FILTER_DEFAULT | TEX_FILTER_FORCE_NON_WIC, TEX_THRESHOLD_DEFAULT, rgba)))
+			return false;
+		r = rgba.GetImage(0, 0, 0);
+	} else {
+		r = top;
+	}
+	if (!r)
+		return false;
+	for (size_t y = 0; y < r->height; ++y) {
+		const uint8_t* row = r->pixels + y * r->rowPitch;
+		for (size_t x = 0; x < r->width; ++x)
+			if (row[x * 4 + 3] < threshold)
+				return true;
+	}
+	return false;
+}
+
 std::optional<DownscaledDds> downscaleDdsToMax(const std::vector<uint8_t>& bytes, uint32_t maxSize, Gpu* gpu)
 {
 	using namespace DirectX;
@@ -308,6 +351,25 @@ std::optional<DownscaledDds> downscaleDdsToMax(const std::vector<uint8_t>& bytes
 	while (decoded->width > maxSize || decoded->height > maxSize)
 		*decoded = halve(*decoded);
 	return DownscaledDds{encodeDds(*decoded, {DdsFormat::BC7, 0.0f, IsSRGB(meta.format)}, gpu), false};
+}
+
+std::optional<DownscaledDds> makeOpaqueLodDds(const std::vector<uint8_t>& bytes, uint32_t maxSize, Gpu* gpu,
+	const std::array<uint8_t, 256>* rgbLut)
+{
+	if (!maxSize || !isSkyrimLoadableDds(bytes))
+		return std::nullopt;
+	auto decoded = loadDds(bytes, maxSize);
+	if (!decoded)
+		return std::nullopt;
+	while (decoded->width > maxSize || decoded->height > maxSize)
+		*decoded = halve(*decoded);
+	for (size_t k = 0; k < decoded->rgba.size(); k += 4) {
+		if (rgbLut)
+			for (int c = 0; c < 3; ++c)
+				decoded->rgba[k + c] = (*rgbLut)[decoded->rgba[k + c]];
+		decoded->rgba[k + 3] = 255;
+	}
+	return DownscaledDds{encodeDds(*decoded, {DdsFormat::BC7}, gpu), false};
 }
 
 }

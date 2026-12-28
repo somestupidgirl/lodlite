@@ -15,7 +15,8 @@ namespace {
 	using Sym = std::array<std::array<double, 3>, 3>;  // symmetric
 
 	constexpr double kNormalWeight = 0.35;   // a leaf's direction against its distance to the plane (in crown radii)
-	constexpr double kUprightWeight = 0.10;  // cards lean upright: trees are mostly seen from the side
+	constexpr double kUprightWeight = 0.30;  // cards lean upright: trees are mostly seen from the side
+	constexpr double kCompactWeight = 0.10;  // a card keeps to one part of the crown: one that crosses all of it is a long slash seen edge-on
 	constexpr double kLargePiece = 0.3;      // pieces over this share of the tree's size are not single leaf cards
 	constexpr float kMaxCoverageGain = 1.5f;
 	constexpr int kIterations = 25;
@@ -249,12 +250,12 @@ namespace {
 	struct Planes {
 		std::vector<Vec> normals;
 		std::vector<double> offsets;
+		std::vector<Vec> middles;  // of the leaves on it
 		std::vector<uint32_t> of;  // per leaf
 		double error = 1e300;
 	};
 
-	// K-means where each centre is a plane (a term that also keeps a card's leaves together makes
-	// small cards that stick out of the crown as spikes); the best of several random starts.
+	// K-means where each centre is a plane with a middle; the best of several random starts.
 	Planes fitPlanes(const std::vector<Leaf>& leaves, size_t count)
 	{
 		double total = 0;
@@ -275,9 +276,10 @@ namespace {
 		auto pick = [&] {
 			return std::min<size_t>(std::ranges::upper_bound(upTo, random.next() * upTo.back()) - upTo.begin(), leaves.size() - 1);
 		};
-		auto cost = [&](const Leaf& l, const Vec& n, double offset) {
+		auto cost = [&](const Leaf& l, const Vec& n, double offset, const Vec& middle) {
 			const double d = (dot(l.centre, n) - offset) * scale, a = dot(l.normal, n);
-			return d * d + kNormalWeight * (1 - a * a);
+			const Vec away = l.centre - middle;
+			return d * d + kNormalWeight * (1 - a * a) + kCompactWeight * dot(away, away) * scale * scale;
 		};
 
 		Planes best;
@@ -291,6 +293,7 @@ namespace {
 				n = len > 1e-9 ? Vec{n[0] / len, n[1] / len, n[2] / len} : Vec{1, 0, 0};
 				p.normals.push_back(n);
 				p.offsets.push_back(dot(l.centre, n));
+				p.middles.push_back(l.centre);
 			}
 			p.of.assign(leaves.size(), 0);
 			auto assign = [&] {
@@ -299,7 +302,7 @@ namespace {
 					uint32_t to = 0;
 					double least = 1e300;
 					for (size_t k = 0; k < count; ++k)
-						if (const double c = cost(leaves[i], p.normals[k], p.offsets[k]); c < least)
+						if (const double c = cost(leaves[i], p.normals[k], p.offsets[k], p.middles[k]); c < least)
 							least = c, to = static_cast<uint32_t>(k);
 					changed |= to != p.of[i];
 					p.of[i] = to;
@@ -332,11 +335,13 @@ namespace {
 						const Leaf& l = leaves[pick()];
 						p.normals[k] = l.normal;
 						p.offsets[k] = dot(l.centre, l.normal);
+						p.middles[k] = l.centre;
 						continue;
 					}
 					m[k][2][2] += kUprightWeight * weight[k];
 					p.normals[k] = eigen(m[k]).vectors[0];
 					p.offsets[k] = dot(mean[k], p.normals[k]);
+					p.middles[k] = mean[k];
 				}
 				if (!assign())
 					break;
@@ -344,7 +349,7 @@ namespace {
 			p.error = 0;
 			for (size_t i = 0; i < leaves.size(); ++i) {
 				const Vec& n = p.normals[p.of[i]];
-				p.error += leaves[i].weight / total * (cost(leaves[i], n, p.offsets[p.of[i]]) + kUprightWeight * n[2] * n[2]);
+				p.error += leaves[i].weight / total * (cost(leaves[i], n, p.offsets[p.of[i]], p.middles[p.of[i]]) + kUprightWeight * n[2] * n[2]);
 			}
 			if (p.error < best.error)
 				best = std::move(p);
@@ -431,7 +436,7 @@ namespace {
 				box.add(p);
 		}
 		const double base = box.lo[2] + 0.25 * (box.hi[2] - box.lo[2]);
-		const double core = 0.15 * std::max(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1]);
+		double core = 0.15 * std::max(box.hi[0] - box.lo[0], box.hi[1] - box.lo[1]);
 		Vec foot{};
 		double weight = 0;
 		for (auto& t : tris)
@@ -441,6 +446,17 @@ namespace {
 			foot = {foot[0] / weight, foot[1] / weight, 0};
 		else
 			foot = {(box.lo[0] + box.hi[0]) / 2, (box.lo[1] + box.hi[1]) / 2, 0};
+		// Bark that faces away from the foot all around is one trunk, however thick: split between the
+		// cards it would be hollow. Around several stems the directions cancel out.
+		double outward = 0, radius = 0;
+		for (auto& t : tris)
+			if (t.centre[2] <= base) {
+				const Vec from{t.centre[0] - foot[0], t.centre[1] - foot[1], 0};
+				outward += dot(t.normal, from) / std::max(length(from), 1e-6) * t.area;
+				radius += length(from) * t.area;
+			}
+		if (weight > 0 && std::abs(outward) > 0.5 * weight)
+			core = std::max(core, 2 * radius / weight);
 
 		std::vector<Vec> dirs;
 		for (int k = 0; k < count; ++k) {
@@ -468,6 +484,7 @@ namespace {
 			card.part.view = viewAlong(dirs[k]);
 			card.part.coverageGain = 1;
 			card.offset = static_cast<float>(dot(foot, dirs[k]));
+			card.wood = true;
 			addTriangles(card.part, meshes.size(), shown[k]);
 			out.push_back(std::move(card));
 		}

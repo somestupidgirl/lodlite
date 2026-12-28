@@ -25,7 +25,17 @@ struct Material {
 	std::array<float, 2> uvOffset{0, 0}, uvScale{1, 1};
 	std::array<float, 3> emissive{0, 0, 0}, specular{1, 1, 1};
 	float emissiveMult = 1, glossiness = 1, specularStrength = 1, alpha = 1;
-	float softLighting = 0.3f, rimPower = 2.0f;  // lighting effects 1 / 2 (kept by passthru LOD shapes)
+	float softLighting = 0, rimPower = 0;  // lighting effects 1 / 2 of Soft_ and Rim_Lighting; not in key(): object LOD has neither but for passthru shapes, which group by them on their own
+
+	// What Community Shaders' True PBR reads from the shape besides its textures (it reuses vanilla
+	// fields for them). Set when the diffuse is a PBR texture.
+	struct Pbr {
+		float roughnessScale = 1, specularLevel = 0.04f;
+		bool subsurface = false;  // light shines through (slot 7: its colour, alpha = thickness)
+		std::array<float, 3> subsurfaceColor{1, 1, 1};
+		float subsurfaceOpacity = 1;
+	};
+	Pbr pbr;
 
 	// Identity for merging shapes that can share one draw.
 	std::string key() const;

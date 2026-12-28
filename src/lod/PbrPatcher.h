@@ -47,7 +47,8 @@ public:
 	// One shape of the mesh at meshPath (meshes\...): its texture slots as PGLite leaves them.
 	// lighting: the shape has a lighting shader (only those get PBR slots; any shape can be deleted).
 	// Thread-safe; the first call parses the configs.
-	Result apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath) const;
+	// surface: set to the config's PBR values when the slots are patched.
+	Result apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath, nif::Material::Pbr* surface = nullptr) const;
 	// Every shape of a mesh; deleted shapes are removed. True when anything changed.
 	bool apply(std::vector<nif::Mesh>& meshes, std::string_view meshPath) const;
 

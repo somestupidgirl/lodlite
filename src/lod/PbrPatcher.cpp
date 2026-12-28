@@ -68,6 +68,12 @@ namespace {
 		return it != j.end() && it->is_boolean() ? std::optional(it->get<bool>()) : std::nullopt;
 	}
 
+	std::optional<float> numberOf(const json& j, const char* key)
+	{
+		auto it = j.find(key);
+		return it != j.end() && it->is_number() ? std::optional(it->get<float>()) : std::nullopt;
+	}
+
 	// '*' any run, '?' one character; both lower case.
 	bool wildcard(std::string_view pattern, std::string_view s)
 	{
@@ -117,6 +123,9 @@ struct PbrPatcher::Entry {
 	std::optional<bool> emissive, parallax;
 	std::optional<std::string> cubemap;
 	bool coatNormal = false, fuzzTexture = false, subsurface = false;
+	std::optional<float> roughnessScale, specularLevel, subsurfaceOpacity;
+	std::optional<std::array<float, 3>> subsurfaceColor;
+	std::optional<bool> shinesThrough;  // subsurface light (not a coat's diffuse, which shares slot 8)
 	std::array<std::optional<std::string>, 8> slot;  // slot1..slot8
 };
 
@@ -297,6 +306,13 @@ const PbrPatcher::Rules& PbrPatcher::rules() const
 				if (auto it = e.find("fuzz"); it != e.end() && it->is_object())
 					x.fuzzTexture = isTrue(*it, "texture");
 				x.subsurface = isTrue(e, "subsurface_foliage") || isTrue(e, "subsurface") || isTrue(e, "coat_diffuse");
+				x.roughnessScale = numberOf(e, "roughness_scale"), x.specularLevel = numberOf(e, "specular_level");
+				x.subsurfaceOpacity = numberOf(e, "subsurface_opacity");
+				if (auto it = e.find("subsurface_color"); it != e.end() && it->is_array() && it->size() >= 3 &&
+					std::ranges::all_of(*it, [](const json& v) { return v.is_number(); }))
+					x.subsurfaceColor = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>()};
+				if (boolOf(e, "subsurface_foliage") || boolOf(e, "subsurface"))
+					x.shinesThrough = isTrue(e, "subsurface_foliage") || isTrue(e, "subsurface");
 				for (int i = 0; i < 8; ++i)
 					if (auto it = e.find("slot" + std::to_string(i + 1)); it != e.end() && it->is_string()) {
 						std::string s = lowerPath(it->get<std::string>());
@@ -342,7 +358,7 @@ std::optional<int64_t> PbrPatcher::rankOf(const Rules& r, std::string_view file,
 	return known ? int64_t{it->second.priority} : int64_t{std::numeric_limits<int32_t>::max()} - m->rank;
 }
 
-PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath) const
+PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lighting, std::string_view meshPath, nif::Material::Pbr* surface) const
 {
 	const Rules& r = rules();
 	std::array<std::string, 9> old;
@@ -460,6 +476,17 @@ PbrPatcher::Result PbrPatcher::apply(std::array<std::string, 9>& slots, bool lig
 	if (bestSlots == old)
 		return Result::Unchanged;
 	slots = bestSlots;
+	if (surface) {
+		*surface = {};
+		for (uint32_t id : *best) {
+			const Entry& e = r.entries[id];
+			surface->roughnessScale = e.roughnessScale.value_or(surface->roughnessScale);
+			surface->specularLevel = e.specularLevel.value_or(surface->specularLevel);
+			surface->subsurface = e.shinesThrough.value_or(surface->subsurface);
+			surface->subsurfaceColor = e.subsurfaceColor.value_or(surface->subsurfaceColor);
+			surface->subsurfaceOpacity = e.subsurfaceOpacity.value_or(surface->subsurfaceOpacity);
+		}
+	}
 	return Result::Patched;
 }
 
@@ -469,7 +496,7 @@ bool PbrPatcher::apply(std::vector<nif::Mesh>& meshes, std::string_view meshPath
 		return false;
 	bool changed = false;
 	std::erase_if(meshes, [&](nif::Mesh& m) {
-		const auto res = apply(m.material.textures, m.material.shader == nif::Material::Shader::Lighting, meshPath);
+		const auto res = apply(m.material.textures, m.material.shader == nif::Material::Shader::Lighting, meshPath, &m.material.pbr);
 		changed |= res != Result::Unchanged;
 		return res == Result::Deleted;
 	});

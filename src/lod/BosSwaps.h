@@ -26,6 +26,12 @@ struct BosStats {
 	size_t skippedRandom = 0;
 	size_t skippedCrossCell = 0;
 	std::string sampleCrossCell;
+	// Sorted canonical FormKeys of pre-swap bases and unresolved FormID~Plugin targets in *_SWAP.ini,
+	// plus sorted lowercased EDID FNV hashes of unresolved EditorID-only base targets, and sorted
+	// canonical FormKeys of REGN records referenced in [Forms|<Region>] filters.
+	std::vector<uint64_t> extraBaseKeys;
+	std::vector<uint64_t> extraBaseEdids;
+	std::vector<uint64_t> extraRegionKeys;
 };
 
 struct BosFileHash {

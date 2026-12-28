@@ -1,8 +1,9 @@
 #pragma once
 // Form specs as Base Object Swapper and Seasons of Skyrim write them: "0xABC~Plugin.esp" (the
 // plugin's local FormID; resolved to the runtime FormID through the load order, light plugins
-// included) or an editor ID (base objects, locations, worldspaces).
+// included) or an editor ID (base objects, locations, regions, worldspaces).
 #include "esp/LoadOrder.h"
+#include "util/Hash.h"
 #include "util/Text.h"
 #include "world/Model.h"
 
@@ -27,13 +28,17 @@ namespace formspecs_detail {
 }
 
 struct FormSpecs {
+	enum class FilterKind { None, World, Location, Region };
+
 	std::unordered_map<std::string, size_t> pluginByName;
 	std::unordered_map<std::string, uint32_t> baseByEdid;
 	std::unordered_map<std::string, uint32_t> locByEdid;
+	std::unordered_map<std::string, uint32_t> regnByEdid;
 	std::unordered_map<std::string, uint32_t> worldByEdid;
+	const world::WorldModel& model;
 	const esp::LoadOrder& lo;
 
-	FormSpecs(const world::WorldModel& m, const esp::LoadOrder& loadOrder) : lo(loadOrder)
+	FormSpecs(const world::WorldModel& m, const esp::LoadOrder& loadOrder) : model(m), lo(loadOrder)
 	{
 		for (size_t i = 0; i < lo.size(); ++i)
 			pluginByName.emplace(lower(lo.entry(i).plugin.name()), i);
@@ -43,6 +48,9 @@ struct FormSpecs {
 		for (const auto& [id, l] : m.locations)
 			if (!l.editorId.empty())
 				locByEdid.emplace(lower(l.editorId), id);
+		for (const auto& [id, edid] : m.regions)
+			if (!edid.empty())
+				regnByEdid.emplace(lower(edid), id);
 		for (const auto& [id, w] : m.worlds)
 			if (!w.editorId.empty())
 				worldByEdid.emplace(lower(w.editorId), id);
@@ -70,6 +78,25 @@ struct FormSpecs {
 		return (uint32_t(e.slot) << 24) | (local & 0xFFFFFFu);
 	}
 
+	// The canonical FormKey of "0xID~Plugin", whether or not the plugin is loaded; 0: not such a spec.
+	static uint64_t parseFormKey(std::string_view spec)
+	{
+		const size_t tilde = spec.find('~');
+		if (tilde == std::string_view::npos)
+			return 0;
+		std::string hex = formspecs_detail::trim(spec.substr(0, tilde));
+		const std::string plug = lower(formspecs_detail::trim(spec.substr(tilde + 1)));
+		if (plug.empty())
+			return 0;
+		if (hex.starts_with("0x") || hex.starts_with("0X"))
+			hex.erase(0, 2);
+		uint32_t local = 0;
+		const auto [ptr, ec] = std::from_chars(hex.data(), hex.data() + hex.size(), local, 16);
+		if (ec != std::errc{} || ptr != hex.data() + hex.size())
+			return 0;
+		return Fnv{Fnv{}.str(plug).h}.add(local & 0xFFFFFFu).h;
+	}
+
 	uint32_t resolveBase(std::string_view spec) const
 	{
 		const std::string t = formspecs_detail::trim(spec);
@@ -87,28 +114,43 @@ struct FormSpecs {
 		return t.find('~') != std::string::npos ? resolvePluginForm(t) : 0;
 	}
 
-	uint32_t resolveFilter(std::string_view spec, bool& isWorld) const
+	uint32_t resolveFilter(std::string_view spec, FilterKind& kindOut) const
 	{
-		isWorld = false;
+		kindOut = FilterKind::None;
 		const std::string t = formspecs_detail::trim(spec);
 		if (t.empty())
 			return 0;
 		if (t.find('~') != std::string::npos) {
 			const uint32_t id = resolvePluginForm(t);
-			for (const auto& [wid, w] : worldByEdid)
-				if (w == id) {
-					isWorld = true;
-					return id;
-				}
-			return id;
+			if (!id)
+				return 0;
+			if (model.worlds.contains(id)) {
+				kindOut = FilterKind::World;
+				return id;
+			}
+			if (model.regions.contains(id)) {
+				kindOut = FilterKind::Region;
+				return id;
+			}
+			if (model.locations.contains(id)) {
+				kindOut = FilterKind::Location;
+				return id;
+			}
+			return 0;
 		}
 		const std::string l = lower(t);
 		if (const auto wit = worldByEdid.find(l); wit != worldByEdid.end()) {
-			isWorld = true;
+			kindOut = FilterKind::World;
 			return wit->second;
 		}
-		if (const auto lit = locByEdid.find(l); lit != locByEdid.end())
+		if (const auto rit = regnByEdid.find(l); rit != regnByEdid.end()) {
+			kindOut = FilterKind::Region;
+			return rit->second;
+		}
+		if (const auto lit = locByEdid.find(l); lit != locByEdid.end()) {
+			kindOut = FilterKind::Location;
 			return lit->second;
+		}
 		return 0;
 	}
 };

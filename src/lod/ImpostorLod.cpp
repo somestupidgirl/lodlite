@@ -149,9 +149,7 @@ ImpostorTreeStats appendImpostorTrees(std::vector<nif::LodShape>& shapes, const 
 			s.name = "treepassthru";
 			s.diffuse = impostorTexturePath(model);
 			s.normal = s.diffuse.substr(0, s.diffuse.size() - 4) + "_n.dds";
-			s.glow = s.diffuse;  // soft / rim light mask, as the cards
-			s.softLighting = style.softLighting;
-			s.rimPower = style.rimPower;
+			s.softLighting = s.rimPower = 0;  // as the cards
 			s.flags1 = style.flags1;
 			s.flags2 = style.flags2;
 			s.largeRef = t.large;

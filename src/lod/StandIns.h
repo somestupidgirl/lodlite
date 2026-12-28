@@ -27,11 +27,13 @@ public:
 
 private:
 	struct Entry {
-		const world::Placement* ref = nullptr;
+		std::array<float, 3> pos{};
+		float rotZ = 0.0f;
 		std::string stem;
 		std::string normStem;
 		WorldBox box;
 		float maxExtent = 0.0f;
+		bool alwaysPresent = false;
 	};
 	std::unordered_map<uint64_t, std::vector<Entry>> grid_;
 };

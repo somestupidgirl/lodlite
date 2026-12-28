@@ -44,17 +44,23 @@ public:
 	const AtlasRect* rect(const TreeImpostor& tree, size_t card) const;
 
 	uint32_t pageCount() const { return static_cast<uint32_t>(pages_.size()); }
-	uint32_t width(uint32_t page = 0) const { return page < pages_.size() ? pages_[page].color.width : 0; }
-	uint32_t height(uint32_t page = 0) const { return page < pages_.size() ? pages_[page].color.height : 0; }
+	uint32_t width(uint32_t page = 0) const { return page < pages_.size() ? pages_[page].width : 0; }
+	uint32_t height(uint32_t page = 0) const { return page < pages_.size() ? pages_[page].height : 0; }
 
-	// Writes every page (<file>.dds + <file>_n.dds for page 0, <stem>.<p>.dds + <stem>.<p>_n.dds
-	// for p >= 1) and removes any stale higher-numbered page files left by an earlier build.
+	// Paints and writes every page one at a time (<file>.dds + <file>_n.dds for page 0,
+	// <stem>.<p>.dds + <stem>.<p>_n.dds for p >= 1) and removes any stale higher-numbered page
+	// files left by an earlier build. Must be called before TreeImpostorCache::releaseImages().
 	void write(const std::filesystem::path& ddsFile, render::Gpu* gpu) const;
 
 private:
+	struct Placed {
+		const TreeImpostor* tree = nullptr;
+		size_t view = 0;
+		uint32_t w = 0, h = 0, x = 0, y = 0;
+	};
 	struct Page {
-		render::Image color, normal;
-		std::vector<render::CoverageRegion> cards;  // each keeps its own coverage in the mips
+		uint32_t width = 0, height = 0;
+		std::vector<Placed> items;
 	};
 	struct Entry {
 		uint32_t page = 0;

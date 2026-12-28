@@ -11,8 +11,10 @@
 namespace lodlite::render {
 
 struct CrownInfo {
+	static constexpr size_t kLevels = 16;
 	bool valid = false;
 	std::array<float, 3> lo{}, hi{}, centre{}, radius{};
+	std::array<float, kLevels> reach{};  // from lo to hi: half the width leaves would fill there if spread evenly
 };
 
 bool isLeafMesh(const nif::Material& m);

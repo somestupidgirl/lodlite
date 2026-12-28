@@ -1,4 +1,5 @@
 #include "TreeImpostors.h"
+#include "TreeLight.h"
 #include "util/Time.h"
 #include "util/Files.h"
 #include "util/Hash.h"
@@ -8,6 +9,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -19,16 +21,28 @@ namespace lodlite::lod {
 namespace {
 	// Bump when the baked images change meaning (shader, resolve, layout): old cache files
 	// then no longer match any key.
-	constexpr uint64_t kBakeVersion = 8;  // 8: billboard cloud (each leaf on one card), near and far sets, coverage-preserving cut; 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
+	constexpr uint64_t kBakeVersion = 10;  // 10: compact cards, crown normals by position; 9: normals and colours fitted to the game's light on the full tree (TreeLight); 8: billboard cloud (each leaf on one card), near and far sets, coverage-preserving cut; 7: fixed tangent-space normal map frame + 3D crown-envelope normal blend + 1.85 PBR gamma; 6: unlit albedo + linear crown AO, camera-Z-only normal flip, 3 views (60 deg); 5: light from above baked in, front + side views; 4: skinned shapes in bind pose, inactive switch children left out; 2: Tree_Anim vertex alpha is sway, not opacity; 3: PBR albedo gamma
 	constexpr uint32_t kMagic = 0x4C4C5449;  // "ITLL"
+	constexpr uint32_t kLightSize = 128;  // pixels of the renders a tree's light is measured on
+
+	// Texture slots a tree's look depends on: colour, normals, and for its light the soft / rim mask,
+	// PBR surface and what shines through.
+	constexpr std::array<size_t, 5> kTextureSlots = {0, 1, 2, 5, 7};
+	std::vector<std::string> usedTextures(const nif::Material& m)
+	{
+		std::vector<std::string> out;
+		for (size_t slot : kTextureSlots)
+			out.push_back(m.textures[slot]);
+		return out;
+	}
 
 	std::vector<uint64_t> bakeValues(const TreeBakeConfig& c)
 	{
 		const auto& im = c.image;
 		return {kBakeVersion, uint64_t(c.nearCards.leafCards), uint64_t(c.nearCards.woodCards), uint64_t(c.farCards.leafCards), uint64_t(c.farCards.woodCards),
 			uint64_t(c.farResolution * 1000), uint64_t(im.maxSize), uint64_t(im.supersample), uint64_t(im.padding), uint64_t(im.dilatePasses), uint64_t(im.greenUp),
-			uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.lightAmbient * 1000),
-			uint64_t(im.lightDirect * 1000)};
+			uint64_t(im.pbrAlbedoGamma * 1000), uint64_t(im.crownOcclusion * 1000), uint64_t(im.crownNormalBlend * 1000), uint64_t(im.crownLift * 1000), uint64_t(im.lightAmbient * 1000),
+			uint64_t(im.lightDirect * 1000), uint64_t(c.pbrVertexOcclusion * 1000)};
 	}
 
 	std::filesystem::path memoPath(const std::filesystem::path& dir) { return dir / "textures.memo"; }
@@ -84,6 +98,8 @@ namespace {
 		for (auto& card : t.cards) {
 			const render::BakedView& v = card.image;
 			w.put(card.offset);
+			w.put(uint8_t{card.wood});
+			w.put(card.lean);
 			w.put(v.view);
 			w.put(v.rect);
 			w.put(v.color.width);
@@ -121,6 +137,8 @@ namespace {
 		for (uint32_t i = 0; i < count && r.ok; ++i) {
 			TreeCard card;
 			card.offset = r.get<float>();
+			card.wood = r.get<uint8_t>() != 0;
+			card.lean = r.get<float>();
 			render::BakedView& v = card.image;
 			v.view = r.get<render::View>();
 			v.rect = r.get<render::ViewRect>();
@@ -138,6 +156,15 @@ namespace {
 
 }
 
+render::Vec3 TreeCard::vertexNormal(bool behind) const
+{
+	const auto& [dir, up] = image.view;
+	if (wood)
+		return behind ? dir : render::Vec3{-dir[0], -dir[1], -dir[2]};
+	const float c = std::cos(lean), s = behind ? std::sin(lean) : -std::sin(lean);
+	return {-dir[0] * c + up[0] * s, -dir[1] * c + up[1] * s, -dir[2] * c + up[2] * s};
+}
+
 void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vector<nif::Mesh>& meshes, const TreeBakeConfig& cfg)
 {
 	std::array<float, 3> lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
@@ -152,6 +179,8 @@ void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vect
 	if (size <= 0)
 		return;
 	tree.bottom = lo[2], tree.top = hi[2];
+	const TreeLight light = measureLight(baker, meshes, {kLightSize, render::ShadedAs::FullModel, std::nullopt, cfg.pbrVertexOcclusion});
+	const float lean = leafLean(light, cfg.image.crownLift);
 
 	auto addSet = [&](const TreeCloudSettings& set, float resolution) {
 		const auto cloud = treeCloud(meshes, set);
@@ -161,6 +190,7 @@ void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vect
 		render::BakeSettings image = cfg.image;
 		image.pixelsPerUnit = (cfg.image.maxSize - 2.0f * cfg.image.padding) * resolution / size;
 		auto baked = baker.bakeParts(meshes, parts, image);
+		const size_t first = tree.cards.size();
 		for (size_t i = 0; i < baked.size(); ++i) {
 			const auto& rgba = baked[i].color.rgba;
 			bool drawn = false;
@@ -169,8 +199,9 @@ void bakeTreeCards(TreeImpostor& tree, render::ViewBaker& baker, const std::vect
 			if (!drawn)
 				continue;
 			baked[i].depth = {};
-			tree.cards.push_back({std::move(baked[i]), cloud[i].offset});
+			tree.cards.push_back({std::move(baked[i]), cloud[i].offset, cloud[i].wood, cloud[i].wood ? 0 : lean});
 		}
+		matchLight(tree, first, tree.cards.size(), light);
 	};
 	addSet(cfg.nearCards, 1);
 	tree.nearCount = static_cast<uint32_t>(tree.cards.size());
@@ -239,35 +270,58 @@ const TreeImpostor* TreeImpostorCache::find(const std::string& model) const
 	return it == trees_.end() ? nullptr : it->second.get();
 }
 
-void TreeImpostorCache::release()
+void TreeImpostorCache::releaseImages()
 {
-	for (auto it = trees_.begin(); it != trees_.end();)
-		if (it->second) {  // failed and empty models stay: nothing to hold, nothing to try again
-			released_[it->first] = {it->second->key, std::move(it->second->deps)};
-			it = trees_.erase(it);
-		} else
-			++it;
+	baker_->clearTextures();
+	std::error_code ec;
+	for (auto& [path, tree] : trees_) {
+		if (!tree || !tree->imagesLoaded())
+			continue;
+		const auto file = dir_ / std::format("{:016x}.bin", tree->key);
+		if (!std::filesystem::is_regular_file(file, ec))
+			continue;  // disk cache write failed earlier: keep pixels in memory
+		for (auto& card : tree->cards) {
+			std::vector<uint8_t>().swap(card.image.color.rgba);
+			std::vector<uint8_t>().swap(card.image.normal.rgba);
+		}
+	}
 }
 
 const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 {
 	const std::string path = meshPath(model);
-	if (auto it = trees_.find(path); it != trees_.end())
-		return it->second.get();
-	auto& slot = trees_[path];
-	if (const auto rk = released_.find(path); rk != released_.end()) {  // dropped by release(): its file has it
-		auto t = std::make_unique<TreeImpostor>();
-		t->model = path;
-		t->key = rk->second.key;
+	if (auto it = trees_.find(path); it != trees_.end()) {
+		if (!it->second || it->second->imagesLoaded())
+			return it->second.get();
+		// Reload card pixel buffers from the on-disk cache (or re-bake if missing) without
+		// moving the TreeImpostor or double-counting stats.
+		TreeImpostor& existing = *it->second;
+		const auto file = dir_ / std::format("{:016x}.bin", existing.key);
 		std::error_code ec;
-		const auto file = dir_ / std::format("{:016x}.bin", rk->second.key);
-		if (std::filesystem::is_regular_file(file, ec) && deserialize(readFile(file), *t)) {
-			t->deps = rk->second.deps;  // the next world records them too
-			slot = std::move(t);
-			return slot.get();
+		if (std::filesystem::is_regular_file(file, ec)) {
+			TreeImpostor tmp;
+			tmp.key = existing.key;
+			if (deserialize(readFile(file), tmp) && tmp.cards.size() == existing.cards.size()) {
+				existing.cards = std::move(tmp.cards);
+				return &existing;
+			}
 		}
-		released_.erase(rk);  // the file went: from the model, as the first time
+		auto bytes = assets_.read(path);
+		auto meshes = bytes ? nif::readMeshes(*bytes) : std::nullopt;
+		if (meshes && pbr_)
+			pbr_->apply(*meshes, path);
+		if (!meshes || meshes->empty())
+			return nullptr;
+		const auto t0 = std::chrono::steady_clock::now();
+		bakeTreeCards(existing, *baker_, *meshes, cfg_);
+		stats_.bakeSeconds += secondsSince(t0);
+		if (existing.cards.empty())
+			return nullptr;
+		if (auto z = serialize(existing); !z.empty())
+			tryReplaceFile(file, z);
+		return &existing;
 	}
+	auto& slot = trees_[path];
 
 	auto bytes = assets_.read(path);
 	auto meshes = bytes ? nif::readMeshes(*bytes) : std::nullopt;
@@ -295,9 +349,13 @@ const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 		deps.push_back(std::move(p));
 	};
 	for (auto& m : *meshes) {
-		key.add(textureHash(m.material.textures[0])).add(textureHash(m.material.textures[1]));
-		addTexDep(m.material.textures[0]);
-		addTexDep(m.material.textures[1]);
+		for (auto& texture : usedTextures(m.material)) {
+			key.add(textureHash(texture));
+			addTexDep(texture);
+		}
+		const auto& pbr = m.material.pbr;  // may come from a PBR config, not the mesh
+		for (float v : {pbr.roughnessScale, pbr.specularLevel, pbr.subsurface ? 1.0f : 0.0f, pbr.subsurfaceColor[0], pbr.subsurfaceColor[1], pbr.subsurfaceColor[2], pbr.subsurfaceOpacity})
+			key.add(v);
 	}
 	std::ranges::sort(deps);
 	deps.erase(std::ranges::unique(deps).begin(), deps.end());
@@ -317,8 +375,8 @@ const TreeImpostor* TreeImpostorCache::get(const std::string& model)
 				std::vector<std::string> d;
 				d.push_back(path);
 				for (auto& m : *meshes) {
-					for (int k = 0; k < 2; ++k) {
-						std::string p = vfs::normalizePath(m.material.textures[k]);
+					for (auto& texture : usedTextures(m.material)) {
+						std::string p = vfs::normalizePath(texture);
 						if (!p.empty()) {
 							if (!p.starts_with("textures\\"))
 								p = "textures\\" + p;
