@@ -64,13 +64,15 @@ namespace {
 
 TerrainLayers TerrainLayers::build(const LoadOrder& lo, uint32_t worldId)
 {
-	std::vector<std::vector<std::pair<uint64_t, LandCellLayers>>> data(lo.size());  // per plugin, file order
-	parallelFor(lo.size(), 0, [&](size_t i) {
+	const auto order = lo.landOrder();  // with terrain-only plugins (LoadOrder::addTerrainOnly)
+	std::vector<std::vector<std::pair<uint64_t, LandCellLayers>>> data(order.size());  // per plugin, file order
+	parallelFor(order.size(), 0, [&](size_t k) {
+		const size_t i = order[k];
 		if (isGeneratedLodPlugin(lo.entry(i).plugin.name()))
 			return;
 		walkWorldLand(lo, i, worldId, {.land = [&](const RecordView& r, std::array<int, 2> grid) {
 			if (auto c = readLayers(r, lo, i))
-				data[i].emplace_back(cellKey(grid[0], grid[1]), std::move(*c));
+				data[k].emplace_back(cellKey(grid[0], grid[1]), std::move(*c));
 		}});
 	});
 	TerrainLayers t;
