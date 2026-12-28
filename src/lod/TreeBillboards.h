@@ -4,24 +4,23 @@
 // all of them share the treepassthru shapes of their atlas page.
 #include "ObjectChunk.h"
 #include "TreeAtlas.h"
+#include "TreeLight.h"
 
 namespace lodlite::lod {
 
 // Bump when billboard mesh geometry changes independently of atlas textures (invalidates tree chunks).
-inline constexpr uint32_t kTreeBillboardVersion = 3;  // 3: billboard cloud
+inline constexpr uint32_t kTreeBillboardVersion = 5;  // 5: leaf cards lit alike from both sides; 4: brighter vertex colours, no soft light flag; 3: billboard cloud
 
 struct BillboardStyle {
 	std::string diffuse, normal;      // atlas paths as the game loads them (textures\\...)
 	uint32_t flags1 = 0x80000000;     // ZBuffer_Test
 	// Single-sided back-to-back meshes (no Double_Sided: Skyrim's LOD shader never flips TBN on
-	// backfaces), with Soft_Lighting for smooth foliage terminator wrap and no Rim_Lighting halo.
-	uint32_t flags2 = 0x02000021;     // ZBuffer_Write | Vertex_Colors | Soft_Lighting
-	// Vertex colour (grey) per tree: brightness +- variance, hashed from the tree's position,
-	// with subtle ground-contact AO towards the foot of the tree (bottomShade) so trees sit
-	// naturally on the terrain without tripping CS Skylighting's dark-vertexAO cave penalty.
-	float brightness = 0.85f, brightnessVariance = 0.07f, bottomShade = 0.85f;
-	// Lighting effects 1 / 2 for Soft_Lighting (slot 2 = tree atlas).
-	float softLighting = 0.8f, rimPower = 0.0f;
+	// backfaces). No Soft_, Rim_ or Back_Lighting: the game has no object LOD shader with them, so
+	// they did nothing; the light a crown lets through is in the baked normals (TreeLight).
+	uint32_t flags2 = 0x00000021;     // ZBuffer_Write | Vertex_Colors
+	// Vertex colour (grey) per tree: brightness +- variance, hashed from the tree's position, times
+	// cardShade. The cards' colours are fitted for the mean of it.
+	float brightness = kCardBrightness, brightnessVariance = 0.07f;
 };
 
 // Which tree references get LOD at all.

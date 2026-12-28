@@ -20,11 +20,12 @@ namespace lodlite::lod {
 enum class TreeDetail { Near, Far };
 
 struct TreeBakeConfig {
-	TreeCloudSettings nearCards{8, 2}, farCards{4, 2};
+	TreeCloudSettings nearCards{16, 2}, farCards{8, 2};
+	float pbrVertexOcclusion = 1;  // ShadeSettings::pbrVertexOcclusion, as the user's game has it
 	float farResolution = 0.5f;  // of image.maxSize, which is the near pixels along the tree's largest side
-	// Unlit true albedo + gentle linear-space crown self-AO: real directional sun and sky
-	// lighting come dynamically from the game shader via the baked 3D normal map and
-	// orthonormal billboard tangent space.
+	// Unlit albedo + gentle linear-space crown self-AO: the sun and sky come from the game's shader
+	// through the baked normals. Both are then fitted to how the game lights the full tree
+	// (TreeLight): the crown normal is shaped per tree, and the colours are scaled.
 	render::BakeSettings image = [] {
 		render::BakeSettings s;
 		s.maxSize = 384;
@@ -47,6 +48,14 @@ uint64_t treeBakeKey(const TreeBakeConfig& cfg);
 struct TreeCard {
 	render::BakedView image;  // depth left empty
 	float offset = 0;         // the card's plane: distance from the model origin along image.view.dir
+	bool wood = false;        // trunk and branches, else leaves
+	float lean = 0;           // leaf cards: how far (radians) normals tip toward the viewer (TreeLight)
+
+	// Vertex normal of the quad seen from the front (looking along image.view.dir) or from behind,
+	// which decides what the baked normals mean there. Wood is mirrored: it faces the viewer from
+	// either side. Leaves are lit by where they are in the crown, the same on both sides and on
+	// cards that cross, but for the lean: an upright normal tips toward whoever looks.
+	render::Vec3 vertexNormal(bool behind) const;
 };
 
 struct TreeImpostor {
@@ -61,6 +70,11 @@ struct TreeImpostor {
 	std::pair<size_t, size_t> range(TreeDetail d) const
 	{
 		return d == TreeDetail::Near ? std::pair<size_t, size_t>{0, nearCount} : std::pair<size_t, size_t>{nearCount, cards.size()};
+	}
+	// False after TreeImpostorCache::releaseImages() drops card pixel buffers (geometry/metadata remain valid).
+	bool imagesLoaded() const
+	{
+		return cards.empty() || (!cards.front().image.color.rgba.empty() && !cards.front().image.normal.rgba.empty());
 	}
 };
 
@@ -79,6 +93,10 @@ public:
 	// Lookup only, for impostors get() already produced; safe from several threads while no
 	// get() runs.
 	const TreeImpostor* find(const std::string& model) const;
+	// Drops card RGBA buffers (for entries backed by the on-disk .bin cache) and clears the
+	// ViewBaker GPU texture cache. Metadata/geometry remain valid for find() and TreeBillboards;
+	// a later get() for another world reloads card pixels from disk on demand. Call from one thread.
+	void releaseImages();
 
 	struct Stats {
 		size_t baked = 0, loaded = 0, failed = 0;

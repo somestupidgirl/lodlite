@@ -116,7 +116,7 @@ namespace {
 	public:
 		explicit WorldLodRun(const Args& a_args) :
 			a(a_args), mo2(openToWrite(a)), files(mo2.plugins(&problems)), names(pluginNames(files)), tPlugins(secondsSince(t0)),
-			assets(mo2, names), tIndex(secondsSince(t0)), texGen(loadTexGen(a, mo2, assets, names)), pbr(lod::PbrPatcher::forPGLite(assets)), bake(treeBakeConfig(a))
+			assets(mo2, names), tIndex(secondsSince(t0)), texGen(loadTexGen(a, mo2, assets, names)), pbr(lod::PbrPatcher::forPGLite(assets)), bake(treeBakeConfig(a, assets))
 		{
 			if (a.hasLevels) {
 				cfg.levels = a.levels;
@@ -139,7 +139,7 @@ namespace {
 			pluginKey = lod::pluginLodKeyWithCache(assets, files, a.out);
 			bosKey = lod::bosSwapsKeyWithCache(assets, a.out);
 			if (pluginKey.cacheStale)
-				lod::savePluginHashes(a.out, pluginKey.files);
+				lod::savePluginHashes(a.out, pluginKey);
 			if (bosKey.cacheStale)
 				lod::saveBosHashes(a.out, bosKey.files);
 			pbrTone = lod::detectPbrLodTone(assets);
@@ -186,14 +186,23 @@ namespace {
 						removedAny_ = true;
 						std::println("  {}: no longer built, {} files of its output deleted", w, lod::removeWorldLod(a.out, w));
 					}
-				lod::saveLodWorlds(a.out, key, found.worlds);
+				const uint64_t finalKey = lod::lodWorldsKey(assets, names, pluginKey.key, a.excludeWorlds);
+				lod::saveLodWorlds(a.out, finalKey, found.worlds);
 				sel = found.worlds;
 			}
 			std::string list;
 			for (auto& w : *sel)
 				list += (list.empty() ? "" : ", ") + w;
 			std::println("worlds with LOD{}: {}: {}", cached ? " (same plugins and LODSettings as the last run)" : "", sel->size(), list);
+			lastWorlds_ = *sel;
 			return *sel;
+		}
+
+		lod::WorldLodKeyParts keyPartsForWorld(std::string_view world) const
+		{
+			auto p = sharedKeyParts;
+			p.plugins = pluginKey.keyForWorld(world);
+			return p;
 		}
 
 		std::vector<std::string> checkReasons(const std::vector<std::string>& list) const
@@ -203,9 +212,12 @@ namespace {
 				std::ranges::fill(reasons, a.force ? std::string("forced") : std::string("compare"));
 				return reasons;
 			}
-			const lod::WorldRebuildCheck check{&sharedKeyParts, &assets, pbr.get(), &bosKey.changedFiles, &pluginKey.changedPlugins, &sharedOutputsReason};
 			parallelFor(list.size(), cfg.threads, [&](size_t i) {
-				reasons[i] = lod::worldLodRebuildReason(a.out, list[i], lod::worldLodInputsKey(sharedKey, list[i]), cfg.largeRefs, check);
+				const auto wp = keyPartsForWorld(list[i]);
+				const uint64_t wk = lod::worldLodInputsKey(lod::worldLodSharedKey(wp), list[i]);
+				const auto& ch = pluginKey.changedForWorld(list[i]);
+				const lod::WorldRebuildCheck check{&wp, &assets, pbr.get(), &bosKey.changedFiles, &ch, &sharedOutputsReason};
+				reasons[i] = lod::worldLodRebuildReason(a.out, list[i], wk, cfg.largeRefs, check);
 			});
 			return reasons;
 		}
@@ -214,13 +226,14 @@ namespace {
 		int build(const std::string& world, bool severalWorlds, const std::string& reason)
 		{
 			const auto tw = std::chrono::steady_clock::now();
-			const uint64_t inputsKey = lod::worldLodInputsKey(sharedKey, world);
 			if (reason.empty()) {
 				std::println("{}: up to date, same inputs as the last build (--force 1 builds anyway); {:.1f} s", world, secondsSince(tw));
 				return 0;
 			}
 			builtAny_ = true;
 			auto& p = parts();
+			const auto worldParts = keyPartsForWorld(world);
+			const uint64_t inputsKey = lod::worldLodInputsKey(lod::worldLodSharedKey(worldParts), world);
 			uint32_t worldId = 0;
 			if (!p.model.findWorld(world, &worldId)) {
 				std::println("worldspace {} not found", world);
@@ -279,6 +292,11 @@ namespace {
 			lod::kMaxTilingLodTextureSize, st.tilingTextures.written, st.tilingTextures.sliced, st.tilingTextures.reencoded,
 			st.tilingTextures.unchanged, st.tilingTextures.failed,
 			st.tilingTextures.failedPaths.empty() ? "" : ", e.g. " + st.tilingTextures.failedPaths.front());
+		if (st.opaqueTilingTextures.written || st.opaqueTilingTextures.unchanged || st.opaqueTilingTextures.failed)
+			std::println("opaque tiling LOD diffuses (alpha stripped, <= {}px): {} written, {} unchanged, {} failed{}",
+				lod::kMaxTilingLodTextureSize, st.opaqueTilingTextures.written, st.opaqueTilingTextures.unchanged,
+				st.opaqueTilingTextures.failed,
+				st.opaqueTilingTextures.failedPaths.empty() ? "" : ", e.g. " + st.opaqueTilingTextures.failedPaths.front());
 		{
 			const auto& oa = st.objectAtlas;
 			std::println("object atlas: {} texture sets in {} pages ({:.0f}% of their area used); {} added, {} moved, {} repainted, {} freed, {} unreadable{}; {} pages written, {} removed ({:.1f} s)",
@@ -290,7 +308,7 @@ namespace {
 
 			buildTerrain(world, worldId, terrain, settings, tracker);
 			lod::writeWorldLodDeps(a.out, world, tracker.snapshot(), cfg.levels.size() < 3, pbr.get());
-			lod::markWorldLodCurrent(a.out, world, inputsKey, &sharedKeyParts);  // every output written: the next run with these inputs has nothing to do
+			lod::markWorldLodCurrent(a.out, world, inputsKey, &worldParts);  // every output written: the next run with these inputs has nothing to do
 			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
 				st.standInListWritten ? "written" : "unchanged", st.standInPluginRemoved ? "; lodlite.esp of an older build deleted (the SKSE plugin attaches them now)" : "");
 			if (cfg.largeRefs == lod::LargeRefMode::Ring)
@@ -390,6 +408,22 @@ namespace {
 		{
 			if (!parts_) {
 				parts_ = std::make_unique<Parts>(a, files, &problems, assets, bake, pbr.get(), cfg.lodPickFit);  // cfg: the value the shared key hashed
+				const auto newForms = lod::buildLodForms(parts_->model, &parts_->bos);
+				if (newForms.hash != pluginKey.formsHash) {
+					auto prevChanged = std::move(pluginKey.changedPlugins);
+					auto prevChangedByWorld = std::move(pluginKey.changedByWorld);
+					lod::saveLodForms(a.out, newForms);
+					pluginKey = lod::pluginLodKeyWithCache(assets, files, a.out);
+					lod::savePluginHashes(a.out, pluginKey);
+					if (pluginKey.changedPlugins.empty())
+						pluginKey.changedPlugins = std::move(prevChanged);
+					if (pluginKey.changedByWorld.empty())
+						pluginKey.changedByWorld = std::move(prevChangedByWorld);
+					sharedKeyParts.plugins = pluginKey.key;
+					sharedKey = lod::worldLodSharedKey(sharedKeyParts);
+					if (a.world == "all" && !lastWorlds_.empty())
+						lod::saveLodWorlds(a.out, lod::lodWorldsKey(assets, names, pluginKey.key, a.excludeWorlds), lastWorlds_);
+				}
 				std::println("world model: {} plugins in {:.1f} s; LOD models: {} static, {} dynamic, {} glow; ready after {:.1f} s", parts_->stats.plugins,
 					parts_->stats.seconds, parts_->lodModels.files(), parts_->dynamicModels.dynamicFiles(), parts_->dynamicModels.glowFiles(), secondsSince(t0));
 				if (parts_->gpu)
@@ -430,6 +464,7 @@ namespace {
 		uint64_t sharedKey = 0;  // inputs every world's key starts from (lod::worldLodSharedKey)
 		bool builtAny_ = false;
 		bool removedAny_ = false;
+		std::vector<std::string> lastWorlds_;
 		std::unique_ptr<Parts> parts_;
 	};
 
@@ -457,8 +492,9 @@ int worldLod(const Args& a)
 	for (size_t i = 0; i < worlds.size(); ++i)
 		failed += run.build(worlds[i], worlds.size() > 1, reasons[i]);
 	if (run.modifiedOutputs()) {
-		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling)
-			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies removed", un.pbr, un.texGen, un.tiling);
+		if (const auto un = lod::removeUnusedLodTextures(a.out); un.pbr || un.texGen || un.tiling || un.opaqueTiling)
+			std::println("LOD textures no chunk points at any more: {} PBR albedo copies, {} stitched textures, {} tiling copies, {} opaque tiling copies removed",
+				un.pbr, un.texGen, un.tiling, un.opaqueTiling);
 	}
 	run.printImpostorTotals();
 	run.printLodFitPicks();

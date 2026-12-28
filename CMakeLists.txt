@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LodLite VERSION 0.8.0 LANGUAGES CXX)
+project(LodLite VERSION 0.8.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,7 +41,7 @@ target_link_libraries(lodlite_nif PRIVATE nifly)
 
 # Offline GPU rendering (D3D11): model views for tree billboards and impostors, image
 # files. Sees only the plain NIF types, not nifly.
-add_library(lodlite_render STATIC src/render/Gpu.cpp src/render/ViewBaker.cpp src/render/CrownShade.cpp src/render/ImageOps.cpp
+add_library(lodlite_render STATIC src/render/Gpu.cpp src/render/ViewBaker.cpp src/render/GameShading.cpp src/render/CrownShade.cpp src/render/ImageOps.cpp
 	src/render/LinearImage.cpp src/render/ImageIo.cpp src/render/AlphaCoverage.cpp)
 target_include_directories(lodlite_render PUBLIC src/render PRIVATE src/core)
 target_compile_definitions(lodlite_render PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -56,7 +56,7 @@ add_library(xatlas STATIC third_party/xatlas/xatlas.cpp)
 target_include_directories(xatlas PUBLIC third_party/xatlas)
 
 # LOD builders: world model + NIF data -> engine LOD files.
-add_library(lodlite_lod STATIC src/lod/AutoLod.cpp src/lod/MeshSimplify.cpp src/lod/ObjectChunk.cpp src/lod/LodModels.cpp src/lod/ModelShapes.cpp src/lod/TreeBillboards.cpp src/lod/TreeCloud.cpp
+add_library(lodlite_lod STATIC src/lod/AutoLod.cpp src/lod/MeshSimplify.cpp src/lod/ObjectChunk.cpp src/lod/LodModels.cpp src/lod/ModelShapes.cpp src/lod/TreeBillboards.cpp src/lod/TreeCloud.cpp src/lod/TreeLight.cpp
 	src/lod/TreeImpostors.cpp src/lod/Impostors.cpp src/lod/ImpostorLod.cpp src/lod/TreeAtlas.cpp src/lod/WorldLod.cpp src/lod/PluginKey.cpp src/lod/LodAudit.cpp src/lod/OracleDiff.cpp src/lod/LodCompare.cpp src/lod/LodMaterials.cpp src/lod/StandIns.cpp src/lod/MidRing.cpp src/lod/DynamicLod.cpp src/lod/BosSwaps.cpp src/lod/LodCover.cpp src/lod/TexGenRules.cpp src/lod/TexGenDerive.cpp
 	src/lod/TexGenDerivedRules.cpp src/lod/TexGenTextures.cpp src/lod/ObjectAtlas.cpp src/lod/WorldSelection.cpp src/lod/LodSettings.cpp src/lod/OcclusionTree.cpp src/lod/OcclusionCompute.cpp src/lod/OcclusionFile.cpp src/lod/PbrPatcher.cpp
 	src/lod/LodOutput.cpp src/lod/OutputStats.cpp src/lod/TerrainTile.cpp src/lod/TerrainMaterial.cpp src/lod/TerrainBake.cpp src/lod/TerrainLod.cpp)

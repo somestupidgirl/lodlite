@@ -177,6 +177,19 @@ int chunk(const Args& a)
 			chosen.name(), theirIdx.matched(ours, 1.0f) * 100, theirIdx.matched(ours, 8.0f) * 100, ourIdx.matched(theirPts, 8.0f) * 100);
 	}
 
+	std::unique_ptr<render::Gpu> gpu;
+	lod::TilingLodTextureStats opaqueTiling;
+	if (!a.out.empty()) {
+		const lod::ChunkPlan plan = lod::planChunk(req, meshes, false);
+		if (!plan.opaqueTilingSources.empty()) {
+			if (!gpu)
+				gpu = render::Gpu::create();
+			const auto pbrTone = lod::detectPbrLodTone(assets);
+			opaqueTiling = lod::writeOpaqueTilingLodTextures(plan.opaqueTilingSources, assets, a.out, gpu.get(), 0, pbrTone);
+			req.opaqueTilingTextures = &opaqueTiling.ready;
+		}
+	}
+
 	lod::ChunkStats st;
 	std::println("building chunk {}.{}.{}.{}...", a.world, a.level, a.x, a.y);
 	const auto tb = std::chrono::steady_clock::now();
@@ -184,7 +197,6 @@ int chunk(const Args& a)
 	std::println("built in {:.1f} s", secondsSince(tb));
 	std::optional<lod::TreeAtlas> treeAtlas;
 	std::unique_ptr<lod::ImpostorSet> impostors;
-	std::unique_ptr<render::Gpu> gpu;
 	const std::string atlasPath = lod::treeAtlasPath(a.world);
 	if (a.trees && a.impostors && !st.trees.empty()) {
 		gpu = render::Gpu::create();
@@ -206,7 +218,7 @@ int chunk(const Args& a)
 	}
 	else if (a.trees && !st.trees.empty()) {
 		gpu = render::Gpu::create();
-		lod::TreeImpostorCache cache(assets, *gpu, a.cache, treeBakeConfig(a), pbr.get());
+		lod::TreeImpostorCache cache(assets, *gpu, a.cache, treeBakeConfig(a, assets), pbr.get());
 		const lod::TreeLodRules rules;
 		const auto used = lod::billboardSet(st.trees, cache, rules);
 		std::set<std::string> models;
@@ -261,6 +273,8 @@ int chunk(const Args& a)
 		const auto pbrTone = lod::detectPbrLodTone(assets);
 		const auto pt = lod::writePbrLodTextures(materials.pbrSources(), assets, a.out, gpu.get(), 0, pbrTone);
 		std::println("PBR albedo LOD copies: {} written, {} unchanged, {} failed", pt.written, pt.unchanged, pt.failed);
+		if (opaqueTiling.written || opaqueTiling.unchanged || opaqueTiling.failed)
+			std::println("opaque tiling LOD diffuses: {} written, {} unchanged, {} failed", opaqueTiling.written, opaqueTiling.unchanged, opaqueTiling.failed);
 		if (texGen) {
 			const auto tg = lod::writeTexGenTextures(materials.texGenTextures(), *texGen, assets, a.out, gpu.get(), pbrTone);
 			std::println("stitched LOD textures: {} written, {} unchanged, {} failed{}", tg.written, tg.unchanged, tg.failed,

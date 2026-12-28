@@ -1,6 +1,7 @@
 #pragma once
 // Renders a model from given directions with orthographic cameras: albedo, normals and
 // depth per view. The same views feed billboards (stock engine) and impostors (lod/Impostors).
+// It also renders a model with the game's own lighting, to compare LOD with what it stands for.
 #include "Gpu.h"
 #include "Image.h"
 #include "Nif.h"
@@ -52,10 +53,13 @@ struct BakeSettings {
 	// Albedo darkened deep inside and low in the crown of leaf shapes (CrownShade.h), up to
 	// this much. 0: off.
 	float crownOcclusion = 0;
-	// Blend [0..1] of smooth 3D crown-envelope outward/upward normals into alpha-tested leaf
-	// shapes so distant billboards get cohesive 3D volume lighting even when a tree mod or
-	// PBR patcher has flat-card or inverted-spire vertex normals. 0: raw mesh normals only.
+	// Blend [0..1] of the crown's shape as one round volume into the normals of leaf shapes, so
+	// distant trees get cohesive lighting even when a mod's leaves have flat-card or inverted
+	// normals. 0: the model's own normals only.
 	float crownNormalBlend = 0;
+	// How much that normal leans up against pointing outwards at the crown's edge (0.85 to 1.15 of
+	// it, foot to top). Mostly up: a tree's leaves are lit about alike all across it.
+	float crownLift = 4.0f;
 	// Light from straight above baked into the albedo, as in TexGen's billboards (the engine
 	// lights tree cards with an up normal, so the shape of the crown must be in the image):
 	// rgb *= lightAmbient + lightDirect * max(0, normal . up). 1 / 0: unlit.
@@ -81,6 +85,35 @@ struct PartView {
 	float coverageGain = 0;
 };
 
+// Light on a model as one view sees it: the sun stands 'bearing' radians round from behind the
+// viewer (pi: behind the model) at 'elevation' over the horizon.
+struct GameLight {
+	float bearing = 0, elevation = 0;
+	float sun = 0, ambient = 0;
+
+	Vec3 towardSun(const View& view) const;  // model space
+};
+
+// Which of the game's shaders draws it. FullModel: the lighting shader with what the material asks
+// for, True PBR included. ObjectLod: the one object LOD shapes get, which has no soft, rim or back
+// light and no specular, whatever their flags say.
+enum class ShadedAs { FullModel, ObjectLod };
+
+struct ShadeSettings {
+	uint32_t size = 96;  // pixels along the largest extent of any view
+	ShadedAs as = ShadedAs::FullModel;
+	std::optional<std::array<Vec3, 2>> bounds;  // as BakeSettings::bounds
+	float pbrVertexOcclusion = 1;  // True PBR's "Vertex AO Strength"
+};
+
+// Radiance as the game's shaders leave it, linear, before exposure and tone mapping.
+struct LitImage {
+	enum Surface : uint8_t { None, Leaf, Wood };
+	uint32_t width = 0, height = 0;
+	std::vector<std::array<float, 3>> rgb;
+	std::vector<uint8_t> surface;
+};
+
 // Data-relative path ("textures\\x.dds") -> file bytes.
 using TextureReader = std::function<std::optional<std::vector<uint8_t>>(const std::string&)>;
 
@@ -96,8 +129,16 @@ public:
 	// The same for parts of the model. A part that draws nothing gives an image with no coverage.
 	std::vector<BakedView> bakeParts(const std::vector<nif::Mesh>& meshes, const std::vector<PartView>& parts, const BakeSettings& settings);
 
+	// The model as the game lights it, one image per view and light: [view][light] (GameShading.cpp).
+	// No shadows, sky or fog: at the distance where LOD takes over, trees are past the shadow maps.
+	std::vector<std::vector<LitImage>> shade(const std::vector<nif::Mesh>& meshes, const std::vector<View>& views, const std::vector<GameLight>& lights,
+		const ShadeSettings& settings);
+
 	// Texture paths that could not be read or decoded so far (reported, drawn white / flat).
 	const std::vector<std::string>& missingTextures() const;
+
+	// Releases cached GPU textures so multi-world builds do not accumulate VRAM/commit memory.
+	void clearTextures();
 
 private:
 	struct State;

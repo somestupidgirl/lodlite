@@ -2,6 +2,7 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <algorithm>
@@ -79,7 +80,7 @@ namespace lodlite::lod
 		Config loadConfig()
 		{
 			Config cfg;
-			std::ifstream in("Data\\SKSE\\Plugins\\lodlite.ini");
+			std::ifstream in(lodlite::util::GamePath("Data\\SKSE\\Plugins\\lodlite.ini"));
 			if (!in)
 				return cfg;
 			std::string section, line;
@@ -144,7 +145,7 @@ namespace lodlite::lod
 			WorldData wd;
 			wd.read = true;
 			const std::string path = std::format("Data\\lodlite\\{}.dynamic", world);
-			std::ifstream in(path);
+			std::ifstream in(lodlite::util::GamePath(path));
 			std::string line;
 			if (!in || !std::getline(in, line)) {
 				logger::info("dynamic: no list for {}", world);

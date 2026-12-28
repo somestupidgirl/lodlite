@@ -106,6 +106,15 @@ std::string tilingLodTexturePath(const std::string& srcTexture)
 	return std::string(kLodliteTextures) + "tiling\\" + p;
 }
 
+std::string opaqueTilingLodTexturePath(const std::string& srcTexture)
+{
+	const std::string p = texturesPath(srcTexture);
+	constexpr std::string_view kTex = "textures\\";
+	if (p.starts_with(kTex))
+		return std::string(kLodliteTextures) + "tiling\\opaque\\" + p.substr(kTex.size());
+	return std::string(kLodliteTextures) + "tiling\\opaque\\" + p;
+}
+
 const std::vector<FullModelMaterials::FullShape>* FullModelMaterials::shapesOf(const std::string& fullModel)
 {
 	std::string key = lower(vfs::normalizePath(fullModel));
@@ -525,7 +534,10 @@ PbrLodTextureStats writePbrLodTextures(const std::set<std::string>& sources, con
 	};
 	const std::vector<std::string> list(all.begin(), all.end());
 	std::vector<Result> results(list.size());
-	parallelFor(list.size(), threads, [&](size_t i) {
+	// Cap concurrent 4K DDS decode/re-encode workers so high-core CPUs do not spike multi-GB
+	// transient buffers while waiting on the single GPU BC7 encoder.
+	const unsigned texThreads = std::min(threadCount(threads), 8u);
+	parallelFor(list.size(), texThreads, [&](size_t i) {
 		const std::string& src = list[i];
 		Result& r = results[i];
 		const uint64_t stamp = assets.stamp(src);
@@ -671,7 +683,10 @@ TilingLodTextureStats writeTilingLodTextures(const std::set<std::string>& source
 	};
 	const std::vector<std::string> list(all.begin(), all.end());
 	std::vector<Result> results(list.size());
-	parallelFor(list.size(), threads, [&](size_t i) {
+	// Cap concurrent 4K DDS decode/re-encode workers so high-core CPUs do not spike multi-GB
+	// transient buffers while waiting on the single GPU BC7 encoder.
+	const unsigned texThreads = std::min(threadCount(threads), 8u);
+	parallelFor(list.size(), texThreads, [&](size_t i) {
 		const std::string& src = list[i];
 		Result& r = results[i];
 		const uint64_t stamp = assets.stamp(src);
@@ -728,6 +743,152 @@ TilingLodTextureStats writeTilingLodTextures(const std::set<std::string>& source
 	}
 	if (!now.empty() || parsed)
 		writeTilingManifest(out, header, now);
+	return st;
+}
+
+namespace {
+	std::string opaqueManifestHeader(const PbrLodTone& tone, uint32_t maxSize)
+	{
+		return std::format("opaquelod 1 tone {} max {}", pbrLodToneTag(tone), maxSize);
+	}
+
+	std::optional<PbrManifest> readOpaqueManifest(const fs::path& out, const std::string* expectedHeader = nullptr)
+	{
+		std::ifstream in(out / "lodlite" / "opaque.manifest");
+		std::string line;
+		if (!std::getline(in, line) || !line.starts_with("opaquelod "))
+			return std::nullopt;
+		PbrManifest m;
+		m.header = line;
+		m.current = !expectedHeader || line == *expectedHeader;
+		while (std::getline(in, line)) {
+			std::istringstream s(line);
+			PbrCopy c;
+			std::string path;
+			if (s >> std::hex >> c.stamp >> c.content && std::getline(s >> std::ws, path))
+				m.entries[path] = c;
+		}
+		return m;
+	}
+
+	void writeOpaqueManifest(const fs::path& out, const std::string& header, const std::map<std::string, PbrCopy>& copies)
+	{
+		std::string text = header + "\n";
+		for (auto& [p, c] : copies)
+			std::format_to(std::back_inserter(text), "{:016x} {:016x} {}\n", c.stamp, c.content, p);
+		replaceFile(out / "lodlite" / "opaque.manifest", text);
+	}
+}
+
+size_t removeUnusedOpaqueTilingLodTextures(const fs::path& out, const std::set<std::string>& inUse)
+{
+	auto m = readOpaqueManifest(out);
+	if (!m)
+		return 0;
+	std::error_code ec;
+	const size_t n = std::erase_if(m->entries, [&](const auto& e) {
+		const std::string path = lower(opaqueTilingLodTexturePath(e.first));
+		if (inUse.contains(path))
+			return false;
+		fs::remove(pathBelow(out, path), ec);
+		return true;
+	});
+	if (n)
+		writeOpaqueManifest(out, m->header, m->entries);
+	return n;
+}
+
+bool opaqueTilingLodTexturesPresent(const fs::path& out, const PbrLodTone& tone, uint32_t maxSize)
+{
+	std::error_code ec;
+	if (!fs::exists(out / "lodlite" / "opaque.manifest", ec))
+		return true;
+	const std::string header = opaqueManifestHeader(tone, maxSize);
+	const auto m = readOpaqueManifest(out, &header);
+	return m && m->current && std::ranges::all_of(m->entries, [&](const auto& e) { return fs::exists(pathBelow(out, opaqueTilingLodTexturePath(e.first)), ec); });
+}
+
+TilingLodTextureStats writeOpaqueTilingLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const fs::path& out,
+	render::Gpu* gpu, unsigned threads, const PbrLodTone& tone, uint32_t maxSize)
+{
+	TilingLodTextureStats st;
+	const std::string header = opaqueManifestHeader(tone, maxSize);
+	const auto parsed = readOpaqueManifest(out, &header);
+	const bool manifestCurrent = parsed && parsed->current;
+	const auto& old = parsed ? parsed->entries : std::map<std::string, PbrCopy>{};
+	std::set<std::string> all = sources;
+	for (auto& [p, s] : old)
+		all.insert(p);
+	const std::array<uint8_t, 256> lut = pbrLodLut(tone);
+
+	enum class Outcome { Gone, Unchanged, Written, Failed };
+	struct Result {
+		Outcome outcome = Outcome::Gone;
+		PbrCopy copy;
+	};
+	const std::vector<std::string> list(all.begin(), all.end());
+	std::vector<Result> results(list.size());
+	// Cap concurrent 4K DDS decode/re-encode workers so high-core CPUs do not spike multi-GB
+	// transient buffers while waiting on the single GPU BC7 encoder.
+	const unsigned texThreads = std::min(threadCount(threads), 8u);
+	parallelFor(list.size(), texThreads, [&](size_t i) {
+		const std::string& src = list[i];
+		Result& r = results[i];
+		const uint64_t stamp = assets.stamp(src);
+		const fs::path dst = pathBelow(out, opaqueTilingLodTexturePath(src));
+		std::error_code ec;
+		if (!stamp)
+			return;
+		const auto o = old.find(src);
+		const bool have = manifestCurrent && o != old.end() && fs::exists(dst, ec);
+		if (have && o->second.stamp == stamp) {
+			r = {Outcome::Unchanged, o->second};
+			return;
+		}
+		auto bytes = assets.read(src);
+		const uint64_t content = bytes ? Fnv{}.bytes(bytes->data(), bytes->size()).h : 0;
+		if (have && content && o->second.content == content) {
+			r = {Outcome::Unchanged, {stamp, content}};
+			return;
+		}
+		const std::array<uint8_t, 256>* rgbLut = nif::isPbrTexture(src) ? &lut : nullptr;
+		auto ds = bytes ? render::makeOpaqueLodDds(*bytes, maxSize, gpu, rgbLut) : std::nullopt;
+		bytes.reset();
+		if (!ds) {
+			r.outcome = Outcome::Failed;
+			return;
+		}
+		replaceFile(dst, ds->bytes);
+		r = {Outcome::Written, {stamp, content}};
+	});
+
+	std::map<std::string, PbrCopy> now;
+	for (size_t i = 0; i < list.size(); ++i) {
+		const Result& r = results[i];
+		if (r.outcome == Outcome::Gone || r.outcome == Outcome::Failed) {
+			if (r.outcome == Outcome::Failed) {
+				++st.failed;
+				st.failedPaths.push_back(list[i]);
+			}
+			if (auto o = old.find(list[i]); o != old.end()) {
+				now.insert(*o);
+				std::error_code ec;
+				if (fs::exists(pathBelow(out, opaqueTilingLodTexturePath(list[i])), ec))
+					st.ready.insert(list[i]);
+			}
+		} else {
+			now.emplace_hint(now.end(), list[i], r.copy);
+			st.ready.insert(list[i]);
+			if (r.outcome == Outcome::Written) {
+				++st.written;
+				++st.reencoded;
+			} else {
+				++st.unchanged;
+			}
+		}
+	}
+	if (!now.empty() || parsed)
+		writeOpaqueManifest(out, header, now);
 	return st;
 }
 

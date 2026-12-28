@@ -43,7 +43,7 @@ int bake(const Args& a)
 	auto gpu = render::Gpu::create();
 	std::println("GPU: {}", gpu->adapterName());
 	render::ViewBaker baker(*gpu, [&](const std::string& p) { return assets.read(p); });
-	lod::TreeBakeConfig cfg = treeBakeConfig(a);  // as the world build bakes trees
+	lod::TreeBakeConfig cfg = treeBakeConfig(a, assets);  // as the world build bakes trees
 	if (a.views > 0)
 		cfg.nearCards.leafCards = a.views;
 	const auto t0 = std::chrono::steady_clock::now();

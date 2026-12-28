@@ -88,6 +88,7 @@ struct WorldLodStats {
 	PbrLodTextureStats pbrTextures;               // LOD copies of PBR albedo (LodMaterials)
 	TexGenTextureStats texGenTextures;            // stitched LOD textures (TexGenTextures)
 	TilingLodTextureStats tilingTextures;         // mip-sliced <= 512px tiling LOD textures (LodMaterials)
+	TilingLodTextureStats opaqueTilingTextures;   // alpha=255 <= 512px copies of low-alpha opaque tiling diffuses (LodMaterials)
 	ObjectAtlasStats objectAtlas;                 // object LOD atlas (ObjectAtlas)
 	unsigned threads = 0;
 	double collectSeconds = 0, treeSeconds = 0, chunkSeconds = 0, textureSeconds = 0, atlasSeconds = 0, totalSeconds = 0;
@@ -177,7 +178,7 @@ size_t removeWorldLod(const std::filesystem::path& out, std::string_view worldEd
 // worlds are built: a chunk not yet rewritten still points at its old textures. Nothing is
 // deleted while a manifest line does not list its textures (written before they were listed).
 struct UnusedLodTextures {
-	size_t pbr = 0, texGen = 0, tiling = 0;
+	size_t pbr = 0, texGen = 0, tiling = 0, opaqueTiling = 0;
 };
 UnusedLodTextures removeUnusedLodTextures(const std::filesystem::path& out);
 

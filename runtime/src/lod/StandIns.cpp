@@ -2,6 +2,7 @@
 
 #include "engine/Frame.h"
 #include "lod/CloneLoader.h"
+#include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <cctype>
@@ -52,7 +53,7 @@ namespace lodlite::lod
 			{
 				std::unordered_set<std::uint64_t> cells;
 				const std::string path = std::format("Data\\lodlite\\{}.standins", world);
-				std::ifstream in(path);
+				std::ifstream in(lodlite::util::GamePath(path));
 				std::string header;
 				if (!in || !std::getline(in, header)) {
 					logger::info("stand-ins: no list for {}", world);

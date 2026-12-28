@@ -228,7 +228,7 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 			if (b == model.bases.end() || !objectLodCandidate(b->second.kind) || b->second.model.empty() || !p.alwaysPresent())
 				continue;
 			++w.candidates;
-			if (isExactOrigin(p))
+			if (isExactOrigin(p) || isChildLodProxyModel(b->second.model))
 				continue;
 			const uint64_t ck = packCell(p.cell());
 			populated.insert(ck);
@@ -254,6 +254,28 @@ std::vector<ChildWorldLod> childWorldLod(const world::WorldModel& model, uint32_
 						if (populated.contains(nk) && w.cells.insert(nk).second)
 							queue.push_back(nk);
 					}
+			}
+			// Bound the connected footprint to the bounding box of its navmeshed playable cells:
+			// walled-city worldspaces only navmesh inside the walls (and city expansions navmesh
+			// any new playable districts they add), so un-navmeshed outer backdrop cells placed
+			// outside the city walls are not projected over the parent world's exterior.
+			if (!c->navmCells.empty()) {
+				int minX = INT_MAX, maxX = INT_MIN, minY = INT_MAX, maxY = INT_MIN;
+				bool anyNavm = false;
+				for (const uint64_t ck : w.cells) {
+					if (!c->navmCells.contains(ck))
+						continue;
+					const auto [cx, cy] = unpackCell(ck);
+					minX = std::min(minX, cx), maxX = std::max(maxX, cx);
+					minY = std::min(minY, cy), maxY = std::max(maxY, cy);
+					anyNavm = true;
+				}
+				if (anyNavm) {
+					std::erase_if(w.cells, [&](uint64_t ck) {
+						const auto [cx, cy] = unpackCell(ck);
+						return cx < minX || cx > maxX || cy < minY || cy > maxY;
+					});
+				}
 			}
 			for (auto& [rid, p] : c->refs) {
 				auto b = model.bases.find(p.base);
@@ -542,6 +564,35 @@ bool MeshCache::needsTilingCap(const std::string& path, uint32_t maxSize)
 	return info.loadable && (info.width > maxSize || info.height > maxSize);
 }
 
+bool MeshCache::hasLowAlpha(const std::string& path)
+{
+	if (path.empty() || path.starts_with(kLodliteTextures))
+		return false;
+	const std::string key = lower(path);
+	{
+		std::lock_guard lock(mutex_);
+		if (auto it = lowAlpha_.find(key); it != lowAlpha_.end())
+			return it->second;
+	}
+	bool low = false;
+	if (const auto bytes = assets_.read(path))
+		low = render::ddsHasLowAlpha(*bytes);
+	std::lock_guard lock(mutex_);
+	return lowAlpha_.try_emplace(key, low).first->second;
+}
+
+std::string opaqueTilingSourceOf(std::string_view diffPath)
+{
+	constexpr std::string_view kPbrLodPrefix = "textures\\lodlite\\pbr\\";
+	if (diffPath.empty())
+		return {};
+	if (diffPath.starts_with(kPbrLodPrefix))
+		return "textures\\pbr\\" + std::string(diffPath.substr(kPbrLodPrefix.size()));
+	if (diffPath.starts_with(kLodliteTextures))
+		return {};  // TexGen, atlases, trees, flat_n already manage their own alpha
+	return std::string(diffPath);
+}
+
 MeshCache::TextureHealth MeshCache::textureHealth(const std::string& path, const std::string& fullModel, std::span<const TextureSwap> swaps)
 {
 	Fnv swapList;
@@ -789,6 +840,40 @@ bool isTwinMarkerModel(std::string_view path)
 	return st.starts_with("marker") || st.find("collisionmarker") != std::string::npos;
 }
 
+bool isChildRoadModel(std::string_view path)
+{
+	if (path.empty())
+		return false;
+	const std::string p = vfs::normalizePath(path);
+	return p.starts_with("landscape\\roads\\") || p.starts_with("meshes\\landscape\\roads\\") ||
+		p.find("\\landscape\\roads\\") != std::string::npos;
+}
+
+bool isChildLodProxyModel(std::string_view path)
+{
+	if (path.empty())
+		return false;
+	const std::string p = vfs::normalizePath(path);
+	if (p.starts_with("lod\\") || p.starts_with("meshes\\lod\\") || p.find("\\lod\\") != std::string::npos)
+		return true;
+	const std::string st = twinModelStem(path);
+	if (st.ends_with("_lod"))
+		return true;
+	if (const size_t pos = st.rfind("_lod_"); pos != std::string::npos && pos + 5 < st.size() &&
+		std::isdigit(static_cast<unsigned char>(st[pos + 5])))
+		return true;
+	if (st.size() > 3 && st.ends_with("lod")) {
+		if (std::isdigit(static_cast<unsigned char>(st[st.size() - 4])))
+			return true;
+		std::string_view raw = path;
+		if (const size_t dot = raw.rfind('.'); dot != std::string_view::npos)
+			raw = raw.substr(0, dot);
+		if (raw.size() >= 3 && raw.ends_with("LOD"))
+			return true;
+	}
+	return false;
+}
+
 void ParentTwins::addParentRef(const world::Placement* r)
 {
 	if (strict_) {
@@ -801,8 +886,8 @@ void ParentTwins::addParentRef(const world::Placement* r)
 		return;
 	const auto& base = bit->second;
 	Entry e;
-	e.ref = r;
-	e.base = &base;
+	e.pos = r->pos;
+	e.rotZ = r->rot[2];
 	e.stem = twinModelStem(base.model);
 	e.normStem = normTwinStem(e.stem);
 	e.box = worldBounds(base, *r);
@@ -813,12 +898,29 @@ void ParentTwins::addParentRef(const world::Placement* r)
 	grid_[twinGridKey(gx, gy)].push_back(std::move(e));
 }
 
+void ParentTwins::addParentReplacedRef(const world::ReplacedRef& rr)
+{
+	auto bit = model_.bases.find(rr.base);
+	if (bit == model_.bases.end() || !objectLodCandidate(bit->second.kind) || isTwinMarkerModel(bit->second.model))
+		return;
+	Entry e;
+	e.pos = rr.pos;
+	e.stem = twinModelStem(bit->second.model);
+	e.normStem = normTwinStem(e.stem);
+	e.alwaysPresent = false;
+	const auto [gx, gy] = twinGridCell(rr.pos);
+	grid_[twinGridKey(gx, gy)].push_back(std::move(e));
+}
+
 ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent, const std::vector<ChunkRef>& refs, bool strict) :
 	model_(model), strict_(strict)
 {
 	for (auto& r : refs)
 		if (r.world == parent)
 			addParentRef(r.ref);
+	if (!strict_ && parent)
+		for (const auto& rr : parent->replacedRefs)
+			addParentReplacedRef(rr);
 }
 
 ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace* parent) :
@@ -828,6 +930,8 @@ ParentTwins::ParentTwins(const world::WorldModel& model, const world::Worldspace
 		return;
 	for (auto& [id, r] : parent->refs)
 		addParentRef(&r);
+	for (const auto& rr : parent->replacedRefs)
+		addParentReplacedRef(rr);
 }
 
 std::string ParentTwins::modelOf(const world::Placement* p) const
@@ -860,21 +964,22 @@ bool ParentTwins::contains(const world::Placement* p) const
 			if (it == grid_.end())
 				continue;
 			for (const auto& e : it->second) {
-				const float d2 = twinDist2(e.ref->pos, p->pos);
-				if (d2 > 256.0f * 256.0f)
+				const float d2 = twinDist2(e.pos, p->pos);
+				if (d2 > 384.0f * 384.0f)
 					continue;
-				// 1. Exact same stem within 32 u of ANY parent ref (including disabled/deleted/switchable):
-				// prevents outskirts mods that disable a vanilla Tamriel rock/wall from having the
-				// forgotten backdrop twin resurrected from the city child worldspace.
+				// 1. Exact same stem within 32 u of ANY parent ref (including disabled/deleted/switchable
+				// and pre-override/pre-BOS replacedRefs): prevents road/outskirts mods that disable, sink,
+				// move, or swap a vanilla Tamriel rock/wall/road from resurrecting the forgotten backdrop
+				// twin from the city child worldspace.
 				if (d2 <= 32.0f * 32.0f && e.stem == st)
 					return true;
 				if (!e.alwaysPresent)
 					continue;
-				// 2. Same or exterior/interior/city normalized stem, allowing nudges up to min(256, 25% extent)
+				// 2. Same or exterior/interior/city normalized stem, allowing nudges up to min(384, 25% extent)
 				// when yaw matches and (for > 32 u) the 3D OBND boxes genuinely overlap by >= 50%.
 				if (e.stem == st || e.normStem == nst) {
-					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 256.0f);
-					if (d2 <= lim * lim && yawDiffDeg(p->rot[2], e.ref->rot[2]) <= 25.0f) {
+					const float lim = std::clamp(0.25f * std::max(cmax, e.maxExtent), 32.0f, 384.0f);
+					if (d2 <= lim * lim && yawDiffDeg(p->rot[2], e.rotZ) <= 25.0f) {
 						if (d2 <= 32.0f * 32.0f) {
 							if (!cbox.valid || !e.box.valid || e.maxExtent >= 0.55f * cmax)
 								return true;
@@ -936,7 +1041,7 @@ std::optional<RefOutcome> classifyRef(const ChunkRequest& req, const ChunkRef& c
 	else if (r->switchable) o.kind = K::Switchable;
 	else if (world == req.world && r->isFullLod()) o.kind = K::FullLod;
 	else if (req.dynamicRefs && req.dynamicRefs->contains(id)) o.kind = K::Dynamic;
-	else if (world != req.world && twins.contains(r)) o.kind = K::Duplicate;
+	else if (world != req.world && (isChildRoadModel(base.model) || isChildLodProxyModel(base.model) || twins.contains(r))) o.kind = K::Duplicate;
 	else if (o.model.empty() && base.kind == world::BaseKind::Tree && !base.model.empty()) o.kind = K::Tree;
 	else if (o.model.empty()) o.kind = K::NoLodModel;
 	else if (generated && (!meshes.get(o.model) || (!brokenLodFallback && meshes.size(o.model) * r->scale < req.autoLod->minSize[lodLevelIndex(req.level)]))) {
@@ -1085,39 +1190,49 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 				std::string diffPath = texturesPath(rawDiffuse);
 				if (diffPath.empty())
 					continue;  // empty diffuse leaves BSLightingShaderMaterial::diffuseTexture null (CTD in BSUtilityShader depth pass)
-				if (diffPath.starts_with(kLodliteTextures) && req.generatedTextures && !req.generatedTextures->contains(diffPath)) {
-					constexpr std::string_view kPbrPrefix = "textures\\lodlite\\pbr\\";
-					constexpr std::string_view kTexGenPbrPrefix = "textures\\lodlite\\texgen\\pbr\\";
-					constexpr std::string_view kTexGenPrefix = "textures\\lodlite\\texgen\\";
-					std::string fallback;
-					if (diffPath.starts_with(kPbrPrefix))
-						fallback = "textures\\pbr\\" + diffPath.substr(kPbrPrefix.size());
-					else if (diffPath.starts_with(kTexGenPbrPrefix))
-						fallback = "textures\\" + diffPath.substr(kTexGenPbrPrefix.size());
-					else if (diffPath.starts_with(kTexGenPrefix))
-						fallback = "textures\\" + diffPath.substr(kTexGenPrefix.size());
-					if (!fallback.empty() && req.assets && req.assets->stamp(fallback) && meshes.isLoadableTexture(fallback)) {
-						rawDiffuse = fallback;
-						diffPath = fallback;
-						if (texturesPath(rawNormal).starts_with(kTexGenPrefix))
-							rawNormal.clear();
-					} else {
-						++st.missingTextures[diffPath + " (generation failed)"];
-						continue;
+				bool usedOpaqueTiling = false;
+				if (!pass && req.opaqueTilingTextures) {
+					const std::string opSrc = opaqueTilingSourceOf(diffPath);
+					if (!opSrc.empty() && req.opaqueTilingTextures->contains(opSrc)) {
+						rawDiffuse = opaqueTilingLodTexturePath(opSrc);
+						usedOpaqueTiling = true;
 					}
 				}
-				if (!diffPath.starts_with(kLodliteTextures) && req.assets) {
-					if (!req.assets->stamp(diffPath)) {
-						++st.missingTextures[diffPath];
-						continue;  // missing diffuse would draw neon purple in game
+				if (!usedOpaqueTiling) {
+					if (diffPath.starts_with(kLodliteTextures) && req.generatedTextures && !req.generatedTextures->contains(diffPath)) {
+						constexpr std::string_view kPbrPrefix = "textures\\lodlite\\pbr\\";
+						constexpr std::string_view kTexGenPbrPrefix = "textures\\lodlite\\texgen\\pbr\\";
+						constexpr std::string_view kTexGenPrefix = "textures\\lodlite\\texgen\\";
+						std::string fallback;
+						if (diffPath.starts_with(kPbrPrefix))
+							fallback = "textures\\pbr\\" + diffPath.substr(kPbrPrefix.size());
+						else if (diffPath.starts_with(kTexGenPbrPrefix))
+							fallback = "textures\\" + diffPath.substr(kTexGenPbrPrefix.size());
+						else if (diffPath.starts_with(kTexGenPrefix))
+							fallback = "textures\\" + diffPath.substr(kTexGenPrefix.size());
+						if (!fallback.empty() && req.assets && req.assets->stamp(fallback) && meshes.isLoadableTexture(fallback)) {
+							rawDiffuse = fallback;
+							diffPath = fallback;
+							if (texturesPath(rawNormal).starts_with(kTexGenPrefix))
+								rawNormal.clear();
+						} else {
+							++st.missingTextures[diffPath + " (generation failed)"];
+							continue;
+						}
 					}
-					if (!meshes.isLoadableTexture(diffPath)) {
-						++st.missingTextures[diffPath + " (unloadable DDS)"];
-						continue;
+					if (!diffPath.starts_with(kLodliteTextures) && req.assets) {
+						if (!req.assets->stamp(diffPath)) {
+							++st.missingTextures[diffPath];
+							continue;  // missing diffuse would draw neon purple in game
+						}
+						if (!meshes.isLoadableTexture(diffPath)) {
+							++st.missingTextures[diffPath + " (unloadable DDS)"];
+							continue;
+						}
 					}
+					if (req.tilingTextures && req.tilingTextures->contains(diffPath))
+						rawDiffuse = tilingLodTexturePath(diffPath);
 				}
-				if (req.tilingTextures && req.tilingTextures->contains(diffPath))
-					rawDiffuse = tilingLodTexturePath(diffPath);
 				const std::string normPath = texturesPath(rawNormal);
 				if (!normPath.empty() && normPath.starts_with("textures\\lodlite\\texgen\\") && req.generatedTextures &&
 					!req.generatedTextures->contains(diffPath)) {
@@ -1184,6 +1299,24 @@ std::vector<nif::LodShape> buildObjectChunk(const ChunkRequest& req, MeshCache& 
 }
 
 
+uint64_t opaqueTilingModelKey(const std::vector<nif::Mesh>& parts, bool atlasEnabled, const vfs::AssetSource& assets, MeshCache& meshes)
+{
+	Fnv h;
+	bool any = false;
+	for (const auto& m : parts) {
+		if (!fitsOneShape(m) || alphaTested(m.material))
+			continue;
+		if (atlasEnabled && atlasUvShift(m))
+			continue;
+		const std::string opSrc = opaqueTilingSourceOf(texturesPath(m.material.textures[0]));
+		if (!opSrc.empty() && assets.stamp(opSrc) && meshes.hasLowAlpha(opSrc)) {
+			h.str(opSrc);
+			any = true;
+		}
+	}
+	return any ? h.h : 0;
+}
+
 ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas)
 {
 	const std::vector<ChunkRef> collected = req.refs ? std::vector<ChunkRef>{} : collectChunkRefs(req);
@@ -1205,29 +1338,51 @@ ChunkPlan planChunk(const ChunkRequest& req, MeshCache& meshes, bool planAtlas)
 		const world::Terrain* clip = clipTerrain(req, cr);
 		const Mat3 rot = rotationMatrix(cr.ref->rot, req.rotation);
 		for (auto& m : *parts) {
-			if (texturesPath(m.material.textures[0]).empty())
+			const std::string diffPath = texturesPath(m.material.textures[0]);
+			if (diffPath.empty())
 				continue;
+			const std::string normPath = texturesPath(m.material.textures[1]);
+			const bool pass = alphaTested(m.material);
+			const bool fits = fitsOneShape(m);
+			const bool atlased = planAtlas && fits && atlasUvShift(m).has_value();
+			std::optional<bool> kept;
+			auto hasKept = [&] {
+				if (!kept)
+					kept = !keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty();
+				return *kept;
+			};
+			bool opaqueRedirected = false;
+			if (!atlased && fits && !pass && req.assets) {
+				const std::string opSrc = opaqueTilingSourceOf(diffPath);
+				if (!opSrc.empty() && req.assets->stamp(opSrc) && meshes.hasLowAlpha(opSrc) && hasKept()) {
+					plan.opaqueTilingSources.insert(opSrc);
+					plan.textures.insert(lower(opaqueTilingLodTexturePath(opSrc)));
+					opaqueRedirected = true;
+				}
+			}
 			// Every part, as dressing lists the PBR and TexGen textures to write for all of them.
-			for (auto& t : m.material.textures)
-				if (t.size() > kLodliteTextures.size() && iequals(std::string_view(t).substr(0, kLodliteTextures.size()), kLodliteTextures))
-					plan.textures.insert(lower(t));
-			if (!fitsOneShape(m))
+			if (!opaqueRedirected && diffPath.starts_with(kLodliteTextures))
+				plan.textures.insert(diffPath);
+			if (normPath.starts_with(kLodliteTextures))
+				plan.textures.insert(normPath);
+			if (!fits)
 				continue;
-			if (planAtlas && atlasUvShift(m)) {
-				AtlasKey key = atlasKey(m.material, alphaTested(m.material));
-				if (!keys.contains(key) && !keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
+			if (atlased) {
+				AtlasKey key = atlasKey(m.material, pass);
+				if (!keys.contains(key) && hasKept())
 					keys.insert(std::move(key));
 				continue;
 			}
 			// Non-atlased (tiling) part: cap > 512px textures into textures\lodlite\tiling\.
-			if (keptTriangles(m, worldPositions(m, *cr.ref, rot), clip).empty())
+			if (!hasKept())
 				continue;
-			for (const auto& t : {m.material.textures[0], m.material.textures[1]}) {
-				const std::string p = texturesPath(t);
-				if (!p.empty() && !p.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(p) && meshes.needsTilingCap(p)) {
-					plan.tilingSources.insert(p);
-					plan.textures.insert(lower(tilingLodTexturePath(p)));
-				}
+			if (!opaqueRedirected && !diffPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(diffPath) && meshes.needsTilingCap(diffPath)) {
+				plan.tilingSources.insert(diffPath);
+				plan.textures.insert(lower(tilingLodTexturePath(diffPath)));
+			}
+			if (!normPath.empty() && !normPath.starts_with(kLodliteTextures) && req.assets && req.assets->stamp(normPath) && meshes.needsTilingCap(normPath)) {
+				plan.tilingSources.insert(normPath);
+				plan.textures.insert(lower(tilingLodTexturePath(normPath)));
 			}
 		}
 	}

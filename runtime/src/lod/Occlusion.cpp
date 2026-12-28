@@ -2,6 +2,7 @@
 
 #include "engine/CallHook.h"
 #include "engine/TerrainLod.h"
+#include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <cstdint>
@@ -90,7 +91,7 @@ namespace lodlite::lod
 				if (!edid || !*edid)
 					return nullptr;
 				const std::string path = std::format("Data\\lodlite\\{}.tvdt", edid);
-				std::ifstream in(path, std::ios::binary | std::ios::ate);
+				std::ifstream in(lodlite::util::GamePath(path), std::ios::binary | std::ios::ate);
 				if (!in) {
 					logger::info("occlusion: no {} (using vanilla TVDT)", path);
 					return nullptr;

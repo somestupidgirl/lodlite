@@ -3,6 +3,7 @@
 #include "engine/Frame.h"
 #include "engine/LargeRefLod.h"
 #include "lod/CloneLoader.h"
+#include "util/GamePath.h"
 #include "util/Profile.h"
 
 #include <algorithm>
@@ -50,7 +51,7 @@ namespace lodlite::lod
 			WorldList list;
 			list.read = true;
 			const std::string path = std::format("Data\\lodlite\\{}.ring", world);
-			std::ifstream in(path);
+			std::ifstream in(lodlite::util::GamePath(path));
 			std::string line;
 			if (!in || !std::getline(in, line)) {
 				logger::info("ring: no list for {} (engine large refs there)", world);

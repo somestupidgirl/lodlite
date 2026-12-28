@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 
 namespace lodlite::render {
 
@@ -33,6 +34,21 @@ CrownInfo crownBounds(const std::vector<nif::Mesh>& meshes)
 			info.centre[c] = (info.lo[c] + info.hi[c]) / 2;
 			info.radius[c] = std::max((info.hi[c] - info.lo[c]) / 2, 1.0f);
 		}
+		// Each leaf counts at the levels around it, so sparse crowns leave no gaps between whorls.
+		// Seen from any side, leaves at mean radius r lie 2/pi r from the centre line on average;
+		// spread evenly from edge to edge they would lie at half the reach.
+		constexpr float kReachPerRadius = 4 / std::numbers::pi_v<float>;
+		const float height = std::max(info.hi[2] - info.lo[2], 1.0f), widest = std::max(info.radius[0], info.radius[1]);
+		std::array<double, CrownInfo::kLevels> sum{}, count{};
+		for (auto& m : meshes)
+			if (isLeafMesh(m.material))
+				for (auto& p : m.positions) {
+					const float at = (p[2] - info.lo[2]) / height * (CrownInfo::kLevels - 1), r = std::hypot(p[0] - info.centre[0], p[1] - info.centre[1]);
+					for (int l = std::max(0, static_cast<int>(std::ceil(at - 1.5f))); l <= std::min<int>(CrownInfo::kLevels - 1, static_cast<int>(at + 1.5f)); ++l)
+						sum[l] += r, ++count[l];
+				}
+		for (size_t l = 0; l < info.reach.size(); ++l)
+			info.reach[l] = std::max(count[l] > 0 ? static_cast<float>(sum[l] / count[l]) * kReachPerRadius : 0.0f, 0.05f * widest);
 	}
 	return info;
 }

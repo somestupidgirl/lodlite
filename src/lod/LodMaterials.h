@@ -86,6 +86,9 @@ std::string pbrLodTexturePath(const std::string& pbrDiffuse);
 inline constexpr uint32_t kMaxTilingLodTextureSize = 512;
 // textures\a\b.dds -> textures\lodlite\tiling\a\b.dds.
 std::string tilingLodTexturePath(const std::string& srcTexture);
+// textures\a\b.dds -> textures\lodlite\tiling\opaque\a\b.dds (alpha forced to 255 for opaque
+// non-atlased LOD shapes whose source texture carries low/zero alpha).
+std::string opaqueTilingLodTexturePath(const std::string& srcTexture);
 
 // One MODS entry of a base, resolved to its texture set's files: the game shows them on the full
 // model's shape of that 3D name. diffuse empty: the set is not loaded or has no diffuse (ignored).
@@ -198,5 +201,14 @@ TilingLodTextureStats writeTilingLodTextures(const std::set<std::string>& source
 	render::Gpu* gpu, unsigned threads, uint32_t maxSize = kMaxTilingLodTextureSize);
 bool tilingLodTexturesPresent(const std::filesystem::path& out, uint32_t maxSize = kMaxTilingLodTextureSize);
 size_t removeUnusedTilingLodTextures(const std::filesystem::path& out, const std::set<std::string>& inUse);
+
+// Writes <= maxSize BC7 opaque (alpha = 255) copies of non-atlased opaque LOD diffuse textures
+// whose source has low/zero alpha below 'out' (opaqueTilingLodTexturePath). PBR albedo sources
+// (textures\pbr\...) also get the active CS tone LUT so brightness matches writePbrLodTextures.
+// Incremental via <out>\lodlite\opaque.manifest; returns ready source paths in stats.ready.
+TilingLodTextureStats writeOpaqueTilingLodTextures(const std::set<std::string>& sources, const vfs::AssetSource& assets, const std::filesystem::path& out,
+	render::Gpu* gpu, unsigned threads, const PbrLodTone& tone = {}, uint32_t maxSize = kMaxTilingLodTextureSize);
+bool opaqueTilingLodTexturesPresent(const std::filesystem::path& out, const PbrLodTone& tone = {}, uint32_t maxSize = kMaxTilingLodTextureSize);
+size_t removeUnusedOpaqueTilingLodTextures(const std::filesystem::path& out, const std::set<std::string>& inUse);
 
 }

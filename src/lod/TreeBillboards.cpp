@@ -40,7 +40,7 @@ namespace {
 		size_t quads = 0;
 	};
 
-	void appendCard(ModelMesh& out, const TreeCard& card, const AtlasRect& uv, const TreeImpostor& tree, const BillboardStyle& style)
+	void appendCard(ModelMesh& out, const TreeCard& card, const AtlasRect& uv, const TreeImpostor& tree)
 	{
 		const auto& v = card.image.view;
 		const auto& r = card.image.rect;
@@ -53,16 +53,12 @@ namespace {
 			corner(r.left, r.bottom), corner(r.right, r.bottom), corner(r.right, r.top), corner(r.left, r.top)};
 		const std::array<std::array<float, 2>, 4> uvs = {
 			std::array<float, 2>{uv.u0, uv.v1}, {uv.u1, uv.v1}, {uv.u1, uv.v0}, {uv.u0, uv.v0}};
-		const float height = std::max(tree.top - tree.bottom, 1.0f);
 
 		for (int side = 0; side < 2; ++side) {
-			const float sign = side == 0 ? -1.0f : 1.0f;
-			const std::array<float, 3> nrm{sign * v.dir[0], sign * v.dir[1], sign * v.dir[2]};
+			const std::array<float, 3> nrm = card.vertexNormal(side == 1);
 			const uint32_t b = static_cast<uint32_t>(out.verts.size());
-			for (int k = 0; k < 4; ++k) {
-				const float up = std::clamp((pts[k][2] - tree.bottom) / height, 0.0f, 1.0f);
-				out.verts.push_back({pts[k], uvs[k], nrm, style.bottomShade + (1.0f - style.bottomShade) * up});
-			}
+			for (int k = 0; k < 4; ++k)
+				out.verts.push_back({pts[k], uvs[k], nrm, cardShade(pts[k][2], tree)});
 			if (side == 0) {
 				out.tris.push_back({b, b + 1, b + 2});
 				out.tris.push_back({b + 2, b + 3, b});
@@ -74,13 +70,13 @@ namespace {
 		}
 	}
 
-	ModelMesh buildModelMesh(const TreeImpostor& imp, const TreeAtlas& atlas, const BillboardStyle& style, TreeDetail detail)
+	ModelMesh buildModelMesh(const TreeImpostor& imp, const TreeAtlas& atlas, TreeDetail detail)
 	{
 		ModelMesh mesh;
 		const auto [first, last] = imp.range(detail);
 		for (size_t i = first; i < last; ++i)
 			if (const AtlasRect* uv = atlas.rect(imp, i))
-				appendCard(mesh, imp.cards[i], *uv, imp, style);
+				appendCard(mesh, imp.cards[i], *uv, imp);
 		return mesh;
 	}
 }
@@ -121,7 +117,7 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 		const uint32_t page = *pageOpt;
 		auto it = templates.find(imp);
 		if (it == templates.end())
-			it = templates.emplace(imp, buildModelMesh(*imp, atlas, style, detail)).first;
+			it = templates.emplace(imp, buildModelMesh(*imp, atlas, detail)).first;
 		const ModelMesh& tmpl = it->second;
 		if (tmpl.verts.empty() || tmpl.tris.empty()) {
 			++st.skipped;
@@ -139,9 +135,7 @@ BillboardStats appendBillboards(std::vector<nif::LodShape>& shapes, const std::v
 			s.name = "treepassthru";
 			s.diffuse = pageDiffuse;
 			s.normal = pageNormal;
-			s.glow = pageDiffuse;  // soft light mask: the atlas itself
-			s.softLighting = style.softLighting;
-			s.rimPower = style.rimPower;
+			s.softLighting = s.rimPower = 0;
 			s.clampMode = 0;         // CLAMP_S_CLAMP_T: no atlas edge wrap bleeding
 			s.noSpecular = true;
 			s.flags1 = style.flags1;

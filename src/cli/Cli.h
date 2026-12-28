@@ -84,7 +84,7 @@ vfs::Mo2Instance openInputs(const Args& a, const fs::path& alsoSkip = {});
 vfs::Mo2Instance openToWrite(const Args& a);
 
 // Tree bake settings: --size is the largest view side (default 256).
-lod::TreeBakeConfig treeBakeConfig(const Args& a);
+lod::TreeBakeConfig treeBakeConfig(const Args& a, const vfs::AssetSource& assets);
 
 // TexGen's rule folders: --texgen-rules, else Edit Scripts\DynDOLOD\Configs next to a TexGen or
 // DynDOLOD program registered in MO2.

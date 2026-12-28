@@ -5,6 +5,7 @@
 #include "TexGenDerivedRules.h"
 #include "TexGenRules.h"
 #include "TreeImpostors.h"
+#include "TreeLight.h"
 #include "util/Text.h"
 #include "vfs/Mo2Assets.h"
 
@@ -155,9 +156,10 @@ vfs::Mo2Instance openToWrite(const Args& a)
 	return openInputs(a);
 }
 
-lod::TreeBakeConfig treeBakeConfig(const Args& a)
+lod::TreeBakeConfig treeBakeConfig(const Args& a, const vfs::AssetSource& assets)
 {
 	lod::TreeBakeConfig cfg;
+	cfg.pbrVertexOcclusion = lod::pbrVertexOcclusion(assets);
 	cfg.image.maxSize = a.size ? static_cast<uint32_t>(a.size) : 384;
 	return cfg;
 }
