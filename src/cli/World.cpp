@@ -226,21 +226,63 @@ namespace {
 			return p;
 		}
 
-		std::vector<std::string> checkReasons(const std::vector<std::string>& list) const
+		std::vector<std::string> checkReasons(const std::vector<std::string>& list)
 		{
 			std::vector<std::string> reasons(list.size());
 			if (a.force || !a.compare.empty()) {
 				std::ranges::fill(reasons, a.force ? std::string("forced") : std::string("compare"));
 				return reasons;
 			}
+			// Worlds whose Seasons configs changed are checked as if they had not; what the change does to
+			// them is settled below, with the world model.
+			std::vector<std::optional<lod::SeasonsRecord>> seasonsWas(list.size());
 			parallelFor(list.size(), cfg.threads, [&](size_t i) {
-				const auto wp = keyPartsForWorld(list[i]);
+				auto wp = keyPartsForWorld(list[i]);
+				if (const auto was = lod::readSeasonsRecord(a.out, list[i]); was && (was->key != wp.seasons || (wp.seasons && !was->outcome))) {
+					seasonsWas[i] = was;
+					wp.seasons = was->key;
+				}
 				const uint64_t wk = lod::worldLodInputsKey(lod::worldLodSharedKey(wp), list[i]);
 				const auto& ch = pluginKey.changedForWorld(list[i]);
 				const lod::WorldRebuildCheck check{&wp, &assets, pbr.get(), &bosKey.changedFiles, &ch, &seasonsKey.changedFiles, &sharedOutputsReason};
 				reasons[i] = lod::worldLodRebuildReason(a.out, list[i], wk, cfg.largeRefs, check);
 			});
+			size_t sameSwaps = 0;
+			for (size_t i = 0; i < list.size(); ++i) {
+				if (!seasonsWas[i] || !reasons[i].empty())
+					continue;
+				const auto& was = *seasonsWas[i];
+				const uint64_t now = seasonsOutcome(list[i]);
+				const auto wp = keyPartsForWorld(list[i]);  // after the model: it can renew the plugin key
+				// Without an outcome: a record of an earlier version (made with these configs, or others), or a world that had no seasons.
+				if (was.outcome ? *was.outcome != now : was.key ? was.key != wp.seasons : now != 0) {
+					reasons[i] = "inputs changed: seasons";
+					for (const char* sep = " ("; const auto& f : seasonsKey.changedFiles) {
+						reasons[i] += sep + f;
+						sep = ", ";
+					}
+					if (!seasonsKey.changedFiles.empty())
+						reasons[i] += ")";
+					continue;
+				}
+				lod::markWorldLodCurrent(a.out, list[i], lod::worldLodInputsKey(lod::worldLodSharedKey(wp), list[i]), &wp, nullptr, now);
+				sameSwaps += was.key != wp.seasons;
+			}
+			if (sameSwaps)
+				std::println("Seasons of Skyrim: configs changed, but nothing for {} world{}", sameSwaps, sameSwaps == 1 ? "" : "s");
 			return reasons;
+		}
+
+		uint64_t seasonsOutcome(const std::string& world)
+		{
+			auto& p = parts();
+			uint32_t worldId = 0;
+			if (!p.model.findWorld(world, &worldId))
+				return 0;
+			std::optional<world::TerrainLayers> layers;
+			if (a.terrainTiles)
+				layers.emplace(world::TerrainLayers::build(p.lo, worldId));
+			return lod::seasonsOutcome(p.seasons, p.model, worldId, layers ? &*layers : nullptr);
 		}
 
 		// 0: built or up to date; 1: no such world.
@@ -407,7 +449,7 @@ namespace {
 			const bool reusedChunks = reusedSeasonChunks || std::ranges::any_of(st.levels, [](const auto& kv) { return kv.second.unchanged > 0; });
 			const bool mergeDeps = cfg.levels.size() < 3 || (!a.force && reusedChunks);
 			lod::writeWorldLodDeps(a.out, world, tracker.snapshot(), mergeDeps, pbr.get(), &assets);
-			lod::markWorldLodCurrent(a.out, world, inputsKey, &worldParts, &builtObjectSeasons);  // every output written: the next run with these inputs has nothing to do
+			lod::markWorldLodCurrent(a.out, world, inputsKey, &worldParts, &builtObjectSeasons, lod::seasonsOutcome(p.seasons, p.model, worldId, sharedLayers ? &*sharedLayers : nullptr));  // every output written: the next run with these inputs has nothing to do
 			std::println("stand-ins: {} models written this run, {} cells in {} ({}){}", st.standInCells, st.standInListCells, lod::standInListPath(world),
 				st.standInListWritten ? "written" : "unchanged", st.standInPluginRemoved ? "; lodlite.esp of an older build deleted (the SKSE plugin attaches them now)" : "");
 			if (cfg.largeRefs == lod::LargeRefMode::Ring)
