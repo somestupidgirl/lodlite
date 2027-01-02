@@ -11,6 +11,7 @@
 #include "esp/LoadOrder.h"
 #include "vfs/AssetSource.h"
 #include "world/Model.h"
+#include "world/TerrainLayers.h"
 
 #include <array>
 #include <cstdint>
@@ -136,6 +137,12 @@ struct SeasonsData {
 // Loads all Seasons of Skyrim configs and resolves FormIDs against `model` and `lo`.
 SeasonsData loadSeasonsData(const world::WorldModel& model, const esp::LoadOrder& lo,
 	const vfs::AssetSource& assets, bool allowSeasons = true);
+
+// What the Seasons of Skyrim configs do to one world's LOD: its active seasons, the swaps of the
+// bases it places (merged children too) and of the land textures it paints (layers; null: no
+// terrain LOD), and the winter snow rules. 0 when no season is active there. Seasons of Skyrim rewrites MainFormSwap_WIN.ini after every load
+// order change; worlds that place none of the objects that differ keep their outcome.
+uint64_t seasonsOutcome(const SeasonsData& seasons, const world::WorldModel& model, uint32_t worldId, const world::TerrainLayers* layers);
 
 // Applies one season's base-object swaps in-place to a worldspace (and its merged children),
 // recording every swapped ref FormID so Winter dynamic snow skips swapped refs, and restores all

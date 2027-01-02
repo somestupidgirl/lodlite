@@ -1063,6 +1063,63 @@ SeasonsData loadSeasonsData(const world::WorldModel& model, const esp::LoadOrder
 	return data;
 }
 
+uint64_t seasonsOutcome(const SeasonsData& seasons, const world::WorldModel& model, uint32_t worldId, const world::TerrainLayers* layers)
+{
+	const auto wit = model.worlds.find(worldId);
+	if (wit == model.worlds.end())
+		return 0;
+	const auto active = seasons.activeSeasonsForWorld(wit->second.editorId);
+	if (active.empty())
+		return 0;
+
+	std::unordered_set<uint32_t> bases;
+	for (const auto& [id, ws] : model.worlds)
+		if (id == worldId || (ws.parent == worldId && (ws.parentFlags & world::kParentUseLod)))
+			for (const auto& [_, p] : ws.refs)
+				bases.insert(p.base);
+	std::unordered_set<uint32_t> landTextures;
+	if (layers)
+		for (const auto& [_, cell] : layers->cells())
+			for (const auto& q : cell.quadrants) {
+				landTextures.insert(q.base);
+				for (const auto& l : q.alpha)
+					landTextures.insert(l.texture);
+			}
+
+	// By FormKey: runtime IDs move with the load order.
+	using Swap = std::pair<uint64_t, uint64_t>;
+	Fnv h;
+	auto addSorted = [&](std::vector<Swap>& swaps) {
+		std::ranges::sort(swaps);
+		h.add(swaps.size());
+		for (const auto& [from, to] : swaps)
+			h.add(from).add(to);
+	};
+	for (SeasonId s : active) {
+		const auto& sc = seasons.get(s);
+		h.add(s).add(sc.swapTerrainLod).add(sc.swapObjectLod).add(sc.swapTreeLod);
+		std::vector<Swap> swaps;
+		for (uint32_t id : bases)
+			if (const auto b = model.bases.find(id); b != model.bases.end())
+				if (const uint32_t to = sc.swapBase(id, b->second.kind); to != id)
+					swaps.emplace_back(model.formKeys.of(id), model.formKeys.of(to));
+		addSorted(swaps);
+		swaps.clear();
+		for (const auto& [from, to] : sc.ltexSwaps)
+			if (landTextures.contains(from))
+				swaps.emplace_back(model.formKeys.of(from), model.formKeys.of(to));
+		addSorted(swaps);
+		if (s == SeasonId::Winter) {
+			h.add(seasons.winterSnowAvailable);
+			swaps.clear();
+			for (uint32_t id : seasons.snowBlacklist)
+				swaps.emplace_back(model.formKeys.of(id), 0);
+			addSorted(swaps);
+		}
+	}
+	return h.h;
+}
+
 ScopedSeasonRefs::ScopedSeasonRefs(world::WorldModel& model, uint32_t worldId, const SeasonConfig& season)
 {
 	auto applyWorld = [&](world::Worldspace& ws) {

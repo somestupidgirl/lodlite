@@ -199,8 +199,16 @@ std::string worldLodRebuildReason(const std::filesystem::path& out, std::string_
 // The last complete build had this key and its outputs are in place: chunk files, atlas, PBR
 // and stitched texture copies.
 bool worldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, LargeRefMode largeRefs);
+// activeSeasons, seasonsOutcome (lod::seasonsOutcome): null keeps what the record says.
 void markWorldLodCurrent(const std::filesystem::path& out, std::string_view worldEditorId, uint64_t key, const WorldLodKeyParts* parts = nullptr,
-	const std::vector<SeasonId>* activeSeasons = nullptr);
+	const std::vector<SeasonId>* activeSeasons = nullptr, std::optional<uint64_t> seasonsOutcome = std::nullopt);
+// The Seasons part of a world's build record: its key (WorldLodKeyParts::seasons) and what the
+// configs did to the world (absent in records of earlier versions).
+struct SeasonsRecord {
+	uint64_t key = 0;
+	std::optional<uint64_t> outcome;
+};
+std::optional<SeasonsRecord> readSeasonsRecord(const std::filesystem::path& out, std::string_view worldEditorId);
 void writeWorldLodDeps(const std::filesystem::path& out, std::string_view worldEditorId, const std::vector<vfs::AssetDep>& deps, bool mergeExisting = false,
 	const PbrPatcher* pbr = nullptr, const vfs::AssetSource* assets = nullptr);
 std::string inputsPath(std::string_view worldEditorId);  // lodlite\<world>.inputs

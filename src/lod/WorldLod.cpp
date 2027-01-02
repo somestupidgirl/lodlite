@@ -635,18 +635,46 @@ bool worldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, 
 	return worldLodRebuildReason(out, world, key, largeRefs).empty();
 }
 
+std::optional<SeasonsRecord> readSeasonsRecord(const fs::path& out, std::string_view world)
+{
+	std::ifstream in(pathBelow(out, inputsPath(world)));
+	std::optional<SeasonsRecord> rec;
+	std::string line;
+	while (std::getline(in, line)) {
+		std::istringstream s(line);
+		std::string tag;
+		uint64_t v = 0;
+		s >> tag >> std::hex;
+		if (tag == "parts") {
+			int n = 0;
+			while (s >> v)
+				++n;
+			if (n == 9)  // seasons is the last
+				rec = SeasonsRecord{v, std::nullopt};
+		} else if (tag == "season-swaps" && rec && s >> v) {
+			rec->outcome = v;
+		}
+	}
+	return rec;
+}
+
 void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t key, const WorldLodKeyParts* parts,
-	const std::vector<SeasonId>* activeSeasons)
+	const std::vector<SeasonId>* activeSeasons, std::optional<uint64_t> seasonsOutcome)
 {
 	std::string preservedSeasons;
-	if (!activeSeasons && parts && parts->seasons != 0) {
-		std::ifstream oldIn(pathBelow(out, inputsPath(world)));
-		std::string line;
-		while (std::getline(oldIn, line))
-			if (line.starts_with("seasons ")) {
-				preservedSeasons = line;
-				break;
-			}
+	if (parts && parts->seasons != 0) {
+		if (!activeSeasons) {
+			std::ifstream oldIn(pathBelow(out, inputsPath(world)));
+			std::string line;
+			while (std::getline(oldIn, line))
+				if (line.starts_with("seasons ")) {
+					preservedSeasons = line;
+					break;
+				}
+		}
+		if (!seasonsOutcome)
+			if (const auto old = readSeasonsRecord(out, world))
+				seasonsOutcome = old->outcome;
 	}
 	std::string text = std::format("inputs {:016x}\n", key);
 	if (parts)
@@ -660,6 +688,8 @@ void markWorldLodCurrent(const fs::path& out, std::string_view world, uint64_t k
 	} else if (!preservedSeasons.empty()) {
 		text += preservedSeasons + "\n";
 	}
+	if (parts && parts->seasons != 0 && seasonsOutcome)
+		std::format_to(std::back_inserter(text), "season-swaps {:016x}\n", *seasonsOutcome);
 	replaceFile(pathBelow(out, inputsPath(world)), text);
 }
 
